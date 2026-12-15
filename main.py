@@ -71,6 +71,7 @@ from legal_platform.case_register import build_case_register, prioritise_pages_f
 from legal_platform.facts import add_fact_candidate
 from legal_platform.chat_orchestrator import assess_next_step, run_legal_analysis
 from legal_platform.agreement_markup import DECISIONS, contract_document, edit_placements
+from legal_platform.agreement_analysis import match_edit_languages
 from legal_platform.arabic_text import use_central_bank_names
 from legal_platform.agreement_docx import contract_docx
 from legal_platform.agreement_word_export import accept_review_changes, tracked_original_docx
@@ -1234,8 +1235,8 @@ def case_endpoint():
             "profile": stored.get("confirmed_profile"),
             "clause_map": stored.get("clause_map"),
             "authorities": stored.get("authorities"),
-            # Reviews saved earlier: the regulator is shown by its current name.
-            "review": use_central_bank_names(stored.get("review")),
+            # Reviews saved earlier: the regulator is shown by its current name, edits in their line's language.
+            "review": _agreement_review(case_id, stored),
         }
         review = response["agreement_state"]["review"] or {}
         if review.get("clause_reviews"):
@@ -2800,6 +2801,26 @@ def agreement_page_background():
 EDIT_DECISIONS_LOCK = threading.Lock()
 
 
+def _agreement_review(case_id, stored):
+    """The stored review, with any edit whose new wording is in the other
+    language than its line rewritten in the line's language (once: a
+    review saved before this check is repaired and saved the first time it
+    is opened; agreement_analysis.match_edit_languages)."""
+    review = use_central_bank_names(stored.get("review"))
+    if not isinstance(review, dict) or not review.get("clause_reviews"):
+        return review
+    reviews, fixed = match_edit_languages(review["clause_reviews"], stored.get("clause_map"))
+    checked = any(edit.get("language_checked") for r in reviews if isinstance(r, dict)
+                  for edit in r.get("edits") or [] if isinstance(edit, dict))
+    if fixed or checked != bool(review.get("_languages_saved")):
+        review = dict(review, clause_reviews=reviews, _languages_saved=checked)
+        try:
+            save_agreement_state(case_id, "review", review, actor="edit language check")
+        except Exception:
+            traceback.print_exc()
+    return review
+
+
 @app.route("/agreement/edit_decision", methods=["POST"])
 def agreement_edit_decision():
     """The attorney accepts or rejects proposed changes (or sets them back to
@@ -2837,7 +2858,7 @@ def agreement_review_docx():
     clean = request.args.get("version", "tracked") == "clean"
     leave_out = ("rejected", "pending") if clean else ("rejected",)
     stored = load_agreement_states(case_id)
-    review = use_central_bank_names(stored.get("review") or {})
+    review = _agreement_review(case_id, stored) or {}
     if not review.get("clause_reviews"):
         return jsonify({"error": "Run the legal and commercial review first."}), 404
     data = load_case_data(case_id)

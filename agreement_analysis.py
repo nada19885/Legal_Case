@@ -119,6 +119,60 @@ def clean_edits(edits, clause_id: str) -> list[dict]:
     return out
 
 
+LANGUAGE_FIX_PROMPT = """
+Each item is a proposed change to one line of a contract. Its new wording
+("replacement") is in the wrong language: it must be in the language of the
+contract line it changes ("line"). For each item write the replacement in the
+target language ("language": "ar" = Arabic, "en" = English) with exactly the
+same legal meaning, in the wording and terms of the line (same defined terms,
+party names, numbers and dates). Do not add or drop anything. If the line is
+Arabic, write formal contract Arabic; if English, formal contract English.
+Return JSON only: {"items":[{"id":"","replacement":""}]}
+"""
+
+
+def match_edit_languages(clause_reviews: list, clause_map: dict | None = None) -> tuple[list, int]:
+    """(clause reviews, number of edits rewritten). Edits whose new wording
+    is not in the language of the line they change are rewritten in that
+    language, in one model call. An edit that still does not match is
+    marked language_checked and shown apart (agreement_markup), never in
+    its line; it is not sent again."""
+    from .agreement_markup import _arabic_share, language_mismatch, text_language  # noqa: PLC0415
+
+    texts = {str(c.get("clause_id") or ""): str(c.get("full_text") or "")
+             for c in (clause_map or {}).get("clauses") or [] if isinstance(c, dict)}
+    wrong = []
+    for review in clause_reviews or []:
+        if not isinstance(review, dict):
+            continue
+        text = texts.get(str(review.get("clause_id") or ""), "")
+        for edit in review.get("edits") or []:
+            if isinstance(edit, dict) and not edit.get("language_checked") and language_mismatch(edit, text):
+                line = str(edit.get("original") or "") or text
+                wrong.append((edit, {"id": str(edit.get("edit_id") or len(wrong)), "line": line[:1500],
+                                     "replacement": str(edit.get("replacement") or ""),
+                                     "language": text_language(line) or ("ar" if _arabic_share(text) >= 0.5 else "en")}))
+    if not wrong:
+        return clause_reviews, 0
+    try:
+        answer = agreement_complete_json(LANGUAGE_FIX_PROMPT, {"items": [item for _, item in wrong]},
+                                         operation=f"agreement edit language ({len(wrong)})")
+        rewritten = {str(item.get("id")): str(item.get("replacement") or "").strip()
+                     for item in (answer or {}).get("items") or [] if isinstance(item, dict)}
+    except Exception as error:                  # shown apart until the next try
+        print(f"[agreement edits] language rewrite failed: {error!r}")
+        return clause_reviews, 0
+    fixed = 0
+    for edit, item in wrong:
+        new = rewritten.get(item["id"], "")
+        if new and text_language(new) == item["language"]:
+            edit["replacement_original_language"] = edit.get("replacement", "")
+            edit["replacement"] = new
+            fixed += 1
+        edit["language_checked"] = True
+    return clause_reviews, fixed
+
+
 def review_large_agreement(
     clause_map: dict,
     confirmed_profile: dict,
@@ -214,6 +268,7 @@ def review_large_agreement(
         operation="final agreement review synthesis",
     )
     final = use_central_bank_names(final)
-    final["clause_reviews"] = reviews
+    # New wording in the other language than its line is rewritten in the line's language.
+    final["clause_reviews"], _ = match_edit_languages(reviews, clause_map)
     return final, list(all_authorities.values())
 

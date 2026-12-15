@@ -6,6 +6,7 @@ Run from the repository root:  python test_agreement_markup.py
 """
 
 import importlib.util
+import json
 import pathlib
 import sys
 import types
@@ -274,6 +275,53 @@ check("a misquoted deletion is marked on the closest words of the clause",
       any(r["kind"] == "mark" and r["edit_id"] == "CL_0005-E1" and r["text"].startswith("وسداد") for r in fee_runs))
 check("an addition without an anchor goes at the end of its clause",
       fee_runs[-1]["kind"] == "insert" and fee_runs[-1]["edit_id"] == "CL_0006-E1" and fees["unplaced"] == [])
+
+# --- each change in the language of its own line -------------------------------------------------
+from legal_platform import agreement_analysis                                  # noqa: E402
+from legal_platform.agreement_markup import derive_edits, language_mismatch    # noqa: E402
+
+bi_text = "The fees are due within thirty days.\nتستحق الرسوم خلال ثلاثين يوماً."
+bi_pages = [{"page_id": "B1", "case_document_id": "D9", "page_number": 1, "page_text": bi_text}]
+wrong = [{"clause_id": "B-1", "source_page_ids": ["B1"], "edits": [
+    {"edit_id": "B-1-E1", "type": "replace", "original": "within thirty days",
+     "replacement": "خلال ستين يوماً", "reason_en": "Longer period."},
+    {"edit_id": "B-1-E2", "type": "replace", "original": "خلال ثلاثين يوماً",
+     "replacement": "خلال ستين يوماً", "reason_ar": "مهلة أطول."}]}]
+check("a change whose new wording is in the other language is detected",
+      language_mismatch(wrong[0]["edits"][0]) and not language_mismatch(wrong[0]["edits"][1]))
+shown = contract_document(bi_pages, [{"case_document_id": "D9"}], wrong, {"clauses": []})
+inline = {r["edit_id"] for b in shown["blocks"] for r in (b.get("runs") or []) if r.get("edit_id")}
+check("it is never put in its line: listed apart, the right-language change stays in place",
+      "B-1-E1" not in inline and shown["edits"]["B-1-E1"]["type"] == "advice" and "B-1-E2" in inline)
+
+calls = []
+
+
+def fake_llm(prompt, payload, **_):
+    calls.append(payload)
+    return {"items": [{"id": item["id"], "replacement": "within sixty days"} for item in payload["items"]]}
+
+
+agreement_analysis.agreement_complete_json = fake_llm
+fixed_reviews, fixed = agreement_analysis.match_edit_languages(json.loads(json.dumps(wrong)), {"clauses": []})
+check("the review rewrites it in the line's language (one call, only the wrong one sent)",
+      fixed == 1 and len(calls) == 1 and [i["id"] for i in calls[0]["items"]] == ["B-1-E1"]
+      and calls[0]["items"][0]["language"] == "en"
+      and fixed_reviews[0]["edits"][0]["replacement"] == "within sixty days")
+again, refixed = agreement_analysis.match_edit_languages(fixed_reviews, {"clauses": []})
+check("a checked review is not sent again", refixed == 0 and len(calls) == 1)
+shown = contract_document(bi_pages, [{"case_document_id": "D9"}], fixed_reviews, {"clauses": []})
+english_line = next(b for b in shown["blocks"] if "fees" in "".join(r["text"] for r in b.get("runs") or []))
+check("the rewritten change is then shown in its English line",
+      any(r.get("edit_id") == "B-1-E1" for r in english_line["runs"]) and shown["edits"]["B-1-E1"]["type"] == "replace")
+
+bilingual_review = {"clause_id": "B-2", "proposed_wording_en": "The fees are due within sixty days.",
+                    "proposed_wording_ar": "تستحق الرسوم خلال ستين يوماً."}
+derived = derive_edits(bilingual_review, bi_text)
+check("a bilingual clause is compared language by language",
+      len(derived) == 2 and all(not language_mismatch(e) for e in derived)
+      and {e["replacement"] for e in derived} == {"sixty", "ستين"}
+      and len({e["edit_id"] for e in derived}) == 2)
 
 print()
 if failures:

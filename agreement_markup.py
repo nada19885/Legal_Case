@@ -123,13 +123,57 @@ def _arabic_share(text: str) -> float:
     return sum(1 for ch in letters if "؀" <= ch <= "ۿ") / len(letters) if letters else 0.0
 
 
+_LATIN = re.compile(r"[A-Za-z]")
+BILINGUAL = (0.25, 0.75)        # a clause with this share of Arabic letters has Arabic and English lines
+
+
+def text_language(text: str) -> str:
+    """"ar", "en" or "" (no letters: numbers, punctuation)."""
+    if _arabic_share(text) >= 0.5:
+        return "ar"
+    return "en" if _LATIN.search(text or "") else ""
+
+
+def language_mismatch(edit: dict, clause_text: str = "") -> bool:
+    """True when an edit's new wording is not in the language of the line it
+    changes (its original words, or the sentence an addition follows; for an
+    addition without one, the clause when the clause has one language)."""
+    if not isinstance(edit, dict) or edit.get("type") in {"delete", "advice"}:
+        return False
+    new = text_language(str(edit.get("replacement") or ""))
+    line = text_language(str(edit.get("original") or ""))
+    if not line and clause_text and not BILINGUAL[0] <= _arabic_share(clause_text) <= BILINGUAL[1]:
+        line = text_language(clause_text)
+    return bool(new and line and new != line)
+
+
 def derive_edits(review: dict, clause_text: str) -> list[dict]:
     """Edits for one clause review, from its proposed wording (see above):
     - advice instead of wording: a quoted sentence in it is added at the end
       of the clause; otherwise it is listed apart (type "advice");
     - a wording close to the clause: only the differing words are marked;
-    - a rewrite: the clause is replaced whole."""
-    arabic = _arabic_share(clause_text) >= 0.5
+    - a rewrite: the clause is replaced whole.
+    A bilingual clause (Arabic and English lines) is compared language by
+    language: its Arabic lines with the Arabic proposal, its English lines
+    with the English one, so no line gets wording in the other language."""
+    share = _arabic_share(clause_text)
+    if not BILINGUAL[0] <= share <= BILINGUAL[1]:
+        return _derive(review, clause_text, share >= 0.5, True)
+    lines = [line for line in clause_text.split("\n") if line.strip()]
+    edits = []
+    for arabic in (True, False):
+        mine = [i for i, line in enumerate(lines) if (text_language(line) == "ar") == arabic and text_language(line)]
+        if not mine:
+            continue
+        contiguous = mine == list(range(mine[0], mine[-1] + 1))
+        edits += _derive(review, "\n".join(lines[i] for i in mine), arabic, contiguous)
+    clause_id = str(review.get("clause_id") or "")
+    return [dict(edit, edit_id=f"{clause_id}-D{n}") for n, edit in enumerate(edits, 1)]
+
+
+def _derive(review: dict, clause_text: str, arabic: bool, whole_ok: bool) -> list[dict]:
+    """derive_edits for text in one language; whole_ok: the text is one
+    stretch of the page, so a rewrite may replace it whole."""
     proposed = _NODE_ID.sub("", str(review.get("proposed_wording_ar" if arabic else "proposed_wording_en") or "")).strip()
     clause_id = str(review.get("clause_id") or "")
     if not proposed or not clause_text.strip() or (_arabic_share(proposed) >= 0.5) != arabic:
@@ -165,6 +209,9 @@ def derive_edits(review: dict, clause_text: str) -> list[dict]:
     if matcher.ratio() < SIMILAR_ENOUGH or len(groups) > MAX_CHANGES:
         if not 0.3 <= len(proposed) / max(len(clause_text), 1) <= 3:
             return []
+        if not whole_ok:            # the lines are spread among the other language's: listed apart
+            return [{"edit_id": f"{clause_id}-D1", "clause_id": clause_id, "type": "advice",
+                     "original": "", "replacement": proposed, **reason}]
         return [{"edit_id": f"{clause_id}-D1", "clause_id": clause_id, "type": "replace",
                  "original": clause_text.strip(), "replacement": _end_without_stop(proposed, clause_text), **reason}]
 
@@ -219,6 +266,12 @@ def _with_derived_edits(clause_reviews: list, clause_map: Optional[dict]) -> lis
     for review in clause_reviews or []:
         if isinstance(review, dict) and not review.get("edits") and texts.get(str(review.get("clause_id") or "")):
             review = dict(review, edits=derive_edits(review, texts[str(review["clause_id"])]))
+        if isinstance(review, dict) and review.get("edits"):
+            # New wording in the other language than its line is never put in the line: it is listed apart.
+            text = texts.get(str(review.get("clause_id") or ""), "")
+            review = dict(review, edits=[
+                dict(edit, type="advice", original="", language_mismatch=True)
+                if language_mismatch(edit, text) else edit for edit in review["edits"]])
         out.append(review)
     return out
 
