@@ -58,6 +58,7 @@
                 data-i18n="new_litigation_case"></button>
         <button type="button" class="bsf-sidenav-btn" data-action="new-case" data-workflow="agreement_review"
                 data-i18n="new_contract_review"></button>
+        <button type="button" class="bsf-sidenav-btn" data-action="new-poa" data-i18n="poa_new"></button>
       </nav>
 
       <!-- Only present while a matter is open -->
@@ -119,6 +120,13 @@
             <input type="search" class="bsf-input" id="contract-search" autocomplete="off">
           </div>
           <div data-region="dash-contracts"></div>
+        </section>
+        <section class="bsf-dash-section">
+          <div class="bsf-dash-section-head">
+            <h3 class="bsf-section-title" data-i18n="poa_my_verifications"></h3>
+            <button type="button" class="bsf-btn bsf-btn-primary" data-action="new-poa" data-i18n="poa_new"></button>
+          </div>
+          <div data-region="dash-poa"></div>
         </section>
       </section>
 
@@ -410,7 +418,16 @@
           <div data-region="agreement-discussion-job"></div>
         </div>
       </section>
-
+      <section class="bsf-panel" data-view="poa">
+        <div class="bsf-matter-head">
+          <h2 class="bsf-view-title" data-region="poa-title"></h2>
+          <span class="bsf-matter-ref" data-region="poa-ref"></span>
+        </div>
+        <div class="bsf-stepper poa-stepper" data-region="poa-stepper"></div>
+        <div data-region="poa-stale"></div>
+        <div data-region="poa-job"></div>
+        <div data-region="poa-body"></div>
+      </section>
     </main>
   </div>
 </div>
@@ -431,6 +448,3 @@
     <div class="bsf-modal-body" data-region="modal-body"></div>
   </div>
 </div>
-
-
-

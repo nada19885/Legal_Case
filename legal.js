@@ -1,4 +1,3 @@
-
 /* ============================================================
    BSF Saudi Legal Case Workbench — Standard WebApp (JS component)
 
@@ -2184,6 +2183,7 @@ function renderLibrary() {
           </td></tr>`;
       }).join("")}</tbody>
     </table></div>` : `<div class="bsf-empty">${esc(t(dash.archived ? "no_archived_contracts" : "no_contracts_yet"))}</div>`);
+  renderPoaDashboard();
 }
 
 async function loadCases() {
@@ -2201,6 +2201,7 @@ async function loadCases() {
     fail(error);
   }
   S.cases = S.dash.litigation.concat(S.dash.agreement_review);
+  loadPoaList();
   renderSidebar();
   if (S.view === "library") renderLibrary();
 }
@@ -2283,6 +2284,8 @@ async function refreshCase() {
 function backToLibrary() {
   S.caseId = null;
   S.snapshot = null;
+  S.poaId = null;
+  S.poa = null;
   showView("library");
   renderSidebar();
   loadCases();
@@ -4882,6 +4885,7 @@ function wireEvents() {
       renderSidebar();
       if (S.view === "library") renderLibrary();
       else if (S.view === "case") renderCase();
+      else if (S.view === "poa") renderPoa();
       else renderAgreement();
       return;
     }
@@ -4922,7 +4926,7 @@ function wireEvents() {
 
   document.addEventListener("change", (event) => {
     const fileInput = event.target;
-    if (fileInput.matches && fileInput.matches('input[type="file"]')) {
+    if (fileInput.matches && fileInput.matches('input[type="file"]:not([data-poa-file])')) {
       const form = fileInput.closest("[data-form]");
       const kind = form && form.dataset.form === "upload-agreement" ? "agreement" : "documents";
       addUploadFiles(kind, fileInput.files);
@@ -4992,6 +4996,971 @@ function bindSearch(selector, handler) {
 }
 
 /* ============================================================
+   POA AUTHORITY VERIFICATION
+
+   Four steps, one screen each, all data from the /poa/* routes:
+     1. Upload    the POA PDF is stored and read (background job)
+     2. Confirm   the employee checks the reading against the page image,
+                  corrects what was misread, and confirms
+     3. Request   who is at the counter + the actions (picked from Najiz, or
+                  typed and turned into actions, then confirmed)
+     4. Verdict   one card per action with SAMA + POA evidence, the
+                  employee's decision, and a chat about the verdicts
+   No decision logic lives here; every check is a backend call.
+   ============================================================ */
+
+Object.assign(I18N.en, {
+  poa_new: "+ New POA verification",
+  poa_my_verifications: "My POA verifications",
+  poa_none_yet: "No POA verifications yet.",
+  poa_col_number: "POA number",
+  poa_col_principal: "Principal",
+  poa_col_agent: "Agent",
+  poa_col_status: "Status",
+  poa_col_updated: "Last updated",
+  poa_open: "Open",
+  poa_archive: "Archive",
+  poa_restore: "Restore",
+  poa_title: "POA authority verification",
+  poa_status_created: "New", poa_status_uploaded: "Uploaded", poa_status_read: "Read",
+  poa_status_parsed: "Reading ready", poa_status_confirmed: "Reading confirmed",
+  poa_status_checked: "Checked", poa_status_decided: "Decided", poa_status_failed: "Failed",
+  poa_step_upload: "Upload POA", poa_step_confirm: "Confirm reading",
+  poa_step_request: "Request", poa_step_check: "Verdict & chat",
+  poa_upload_title: "Upload the POA",
+  poa_upload_caption: "Upload the POA PDF issued by Najiz. It is read page by page; this takes about a minute.",
+  poa_choose_file: "Choose PDF",
+  poa_upload_and_read: "Upload and read",
+  poa_uploaded_file: "Uploaded file",
+  poa_pages: "Pages",
+  poa_continue: "Continue",
+  poa_confirm_title: "Check what was read",
+  poa_confirm_caption: "Compare each value with the page image and correct anything that was misread. Nothing is checked until you confirm.",
+  poa_page: "Page",
+  poa_header: "POA details",
+  poa_number: "POA number", poa_status: "POA status", poa_source: "Source",
+  poa_issue_date: "Issue date", poa_expiry_date: "Expiry date", poa_hijri: "Hijri", poa_gregorian: "Gregorian",
+  poa_parties: "Parties",
+  poa_role: "Role", poa_name: "Name", poa_nationality: "Nationality", poa_id_type: "ID type",
+  poa_id_number: "ID number", poa_capacity: "Capacity",
+  poa_role_principal: "Principal (الموكل)", poa_role_agent: "Agent (الوكيل)", poa_role_other: "Other",
+  poa_scope: "Scope (النطاق)",
+  poa_delegation: "The agent may delegate to others (توكيل الغير)",
+  poa_inheritance: "Limited to an inheritance from",
+  poa_country: "Limited to country",
+  poa_items: "Items (البنود)",
+  poa_add_item: "Add item",
+  poa_choose_option: "Choose a Najiz option…",
+  poa_account_numbers: "Account no(s).",
+  poa_bank: "Bank",
+  poa_flags: "Points to check",
+  poa_no_flags: "Nothing unusual was found in the reading.",
+  poa_confirm_btn: "Confirm reading",
+  poa_reconfirm_btn: "Save corrections",
+  poa_confirmed_at: "Confirmed by {user}",
+  poa_request_title: "What the agent requests",
+  poa_counter_party: "Person at the counter",
+  poa_relationship: "Relationship to the principal (الموكل)",
+  poa_choose: "Choose…",
+  poa_final_exit: "The principal has left on final exit",
+  poa_proof_seen: "Proof of the relationship was seen",
+  poa_iqama: "Agent's iqama is valid",
+  poa_unknown: "Not checked", poa_yes: "Yes", poa_no: "No",
+  poa_note: "Note for the check (optional)",
+  poa_actions: "Actions",
+  poa_no_actions: "No actions yet. Pick from the Najiz list or describe the request.",
+  poa_source_picked: "Najiz list", poa_source_typed: "Typed",
+  poa_action: "Action", poa_najiz_option: "Najiz option", poa_account: "Account no. (optional)",
+  poa_dormant: "Dormant account?",
+  poa_remove: "Remove",
+  poa_pick_title: "Pick from the Najiz list",
+  poa_add: "Add",
+  poa_typed_title: "Describe the request",
+  poa_typed_caption: "Write what the customer wants in your own words (Arabic or English). It is turned into actions for you to confirm.",
+  poa_typed_placeholder: "e.g. يريد إغلاق حسابه رقم 12345 وتحويل الرصيد لحساب ابنه",
+  poa_interpret: "Turn into actions",
+  poa_proposals: "Proposed actions: confirm or discard each one",
+  poa_not_in_najiz: "Not in the Najiz list",
+  poa_sub_extension: "Also (adds authority)", poa_sub_qualifier: "Limited to (optional)",
+  poa_accept: "Confirm",
+  poa_discard: "Discard",
+  poa_your_words: "Your words",
+  poa_run_check: "Save and run the checks",
+  poa_rerun_check: "Run the checks again",
+  poa_stale: "The confirmed reading or the request changed after the last check. Run the checks again before deciding.",
+  poa_summary: "Summary",
+  poa_outcome_allowed: "Allowed", poa_outcome_not_allowed: "Not allowed",
+  poa_outcome_needs_review: "Needs review", poa_outcome_refer: "Refer",
+  poa_refer_legal: "to Legal", poa_refer_compliance: "to Compliance",
+  poa_coverage_covered: "Covered by the POA", poa_coverage_partial: "Covered only for specific accounts",
+  poa_coverage_not_covered: "Not in the POA", poa_coverage_unknown: "Read from the POA wording",
+  poa_sama_rule: "SAMA rule applied",
+  poa_poa_evidence: "Evidence in the POA",
+  poa_show_full_rule: "Show the full rule",
+  poa_missing_facts: "Facts to obtain",
+  poa_check_notes: "Why this verdict was adjusted",
+  poa_no_reasons: "No verified reason could be given.",
+  poa_approve: "Approve", poa_reject: "Reject",
+  poa_decision_note: "Note (required if you disagree with the verdict)",
+  poa_decided: "{decision} by {user}",
+  poa_decision_approved: "Approved", poa_decision_rejected: "Rejected",
+  poa_chat_title: "Discuss the verdicts",
+  poa_chat_placeholder: "Ask about a verdict…",
+  poa_chat_send: "Ask",
+  poa_chat_suggest_1: "Why was this action not allowed?",
+  poa_chat_suggest_2: "Which SAMA rule applies here?",
+  poa_chat_suggest_3: "What should I ask the customer for?",
+  poa_reading: "Reading the POA…",
+  poa_checking: "Checking each action…",
+});
+
+Object.assign(I18N.ar, {
+  poa_new: "+ تحقق جديد من وكالة",
+  poa_my_verifications: "تحققاتي من الوكالات",
+  poa_none_yet: "لا توجد تحققات بعد.",
+  poa_col_number: "رقم الوكالة",
+  poa_col_principal: "الموكل",
+  poa_col_agent: "الوكيل",
+  poa_col_status: "الحالة",
+  poa_col_updated: "آخر تحديث",
+  poa_open: "فتح",
+  poa_archive: "أرشفة",
+  poa_restore: "استعادة",
+  poa_title: "التحقق من صلاحيات الوكالة",
+  poa_status_created: "جديد", poa_status_uploaded: "تم الرفع", poa_status_read: "تمت القراءة",
+  poa_status_parsed: "القراءة جاهزة", poa_status_confirmed: "تم تأكيد القراءة",
+  poa_status_checked: "تم التحقق", poa_status_decided: "تم القرار", poa_status_failed: "تعذر",
+  poa_step_upload: "رفع الوكالة", poa_step_confirm: "تأكيد القراءة",
+  poa_step_request: "الطلب", poa_step_check: "النتيجة والنقاش",
+  poa_upload_title: "رفع الوكالة",
+  poa_upload_caption: "ارفع ملف الوكالة الصادر من ناجز بصيغة PDF. تتم قراءته صفحة صفحة، ويستغرق ذلك نحو دقيقة.",
+  poa_choose_file: "اختيار ملف PDF",
+  poa_upload_and_read: "رفع وقراءة",
+  poa_uploaded_file: "الملف المرفوع",
+  poa_pages: "الصفحات",
+  poa_continue: "متابعة",
+  poa_confirm_title: "مراجعة ما تمت قراءته",
+  poa_confirm_caption: "قارن كل قيمة بصورة الصفحة وصحّح أي قراءة خاطئة. لا يتم أي تحقق قبل التأكيد.",
+  poa_page: "صفحة",
+  poa_header: "بيانات الوكالة",
+  poa_number: "رقم الوكالة", poa_status: "حالة الوكالة", poa_source: "مصدر الوكالة",
+  poa_issue_date: "تاريخ الإصدار", poa_expiry_date: "تاريخ الانتهاء", poa_hijri: "هجري", poa_gregorian: "ميلادي",
+  poa_parties: "الأطراف",
+  poa_role: "الصفة في الوكالة", poa_name: "الاسم", poa_nationality: "الجنسية", poa_id_type: "نوع الهوية",
+  poa_id_number: "رقم الهوية", poa_capacity: "الصفة",
+  poa_role_principal: "الموكل", poa_role_agent: "الوكيل", poa_role_other: "أخرى",
+  poa_scope: "النطاق",
+  poa_delegation: "يحق للوكيل توكيل الغير",
+  poa_inheritance: "مقيدة بالإرث العائد من",
+  poa_country: "مقيدة بدولة",
+  poa_items: "البنود",
+  poa_add_item: "إضافة بند",
+  poa_choose_option: "اختر بنداً من ناجز…",
+  poa_account_numbers: "رقم/أرقام الحساب",
+  poa_bank: "البنك",
+  poa_flags: "نقاط للمراجعة",
+  poa_no_flags: "لم يظهر في القراءة ما يستدعي الانتباه.",
+  poa_confirm_btn: "تأكيد القراءة",
+  poa_reconfirm_btn: "حفظ التصحيحات",
+  poa_confirmed_at: "تم التأكيد بواسطة {user}",
+  poa_request_title: "الإجراءات المطلوبة",
+  poa_counter_party: "الحاضر أمام الموظف",
+  poa_relationship: "صلة القرابة بالموكل",
+  poa_choose: "اختر…",
+  poa_final_exit: "غادر الموكل بخروج نهائي",
+  poa_proof_seen: "تم الاطلاع على ما يثبت صلة القرابة",
+  poa_iqama: "إقامة الوكيل سارية",
+  poa_unknown: "لم يتم التحقق", poa_yes: "نعم", poa_no: "لا",
+  poa_note: "ملاحظة للتحقق (اختياري)",
+  poa_actions: "الإجراءات",
+  poa_no_actions: "لا توجد إجراءات بعد. اختر من قائمة ناجز أو اكتب الطلب.",
+  poa_source_picked: "قائمة ناجز", poa_source_typed: "مكتوب",
+  poa_action: "الإجراء", poa_najiz_option: "بند ناجز", poa_account: "رقم الحساب (اختياري)",
+  poa_dormant: "حساب راكد؟",
+  poa_remove: "حذف",
+  poa_pick_title: "اختيار من قائمة ناجز",
+  poa_add: "إضافة",
+  poa_typed_title: "وصف الطلب",
+  poa_typed_caption: "اكتب ما يريده العميل بكلماتك (عربي أو إنجليزي)، وسيتم تحويله إلى إجراءات لتأكيدها.",
+  poa_typed_placeholder: "مثال: يريد إغلاق حسابه رقم 12345 وتحويل الرصيد لحساب ابنه",
+  poa_interpret: "تحويل إلى إجراءات",
+  poa_proposals: "الإجراءات المقترحة: أكّد أو احذف كل إجراء",
+  poa_not_in_najiz: "غير موجود في قائمة ناجز",
+  poa_sub_extension: "ويشمل أيضاً (صلاحية إضافية)", poa_sub_qualifier: "مقيد بـ (اختياري)",
+  poa_accept: "تأكيد",
+  poa_discard: "حذف",
+  poa_your_words: "كلماتك",
+  poa_run_check: "حفظ وتشغيل التحقق",
+  poa_rerun_check: "إعادة التحقق",
+  poa_stale: "تغيّرت القراءة المؤكدة أو الطلب بعد آخر تحقق. أعد التحقق قبل اتخاذ القرار.",
+  poa_summary: "الملخص",
+  poa_outcome_allowed: "مسموح", poa_outcome_not_allowed: "غير مسموح",
+  poa_outcome_needs_review: "يحتاج مراجعة", poa_outcome_refer: "إحالة",
+  poa_refer_legal: "إلى الشؤون القانونية", poa_refer_compliance: "إلى الالتزام",
+  poa_coverage_covered: "مشمول في الوكالة", poa_coverage_partial: "مشمول لحسابات محددة فقط",
+  poa_coverage_not_covered: "غير موجود في الوكالة", poa_coverage_unknown: "مقروء من نص الوكالة",
+  poa_sama_rule: "قاعدة البنك المركزي المطبّقة",
+  poa_poa_evidence: "الدليل في الوكالة",
+  poa_show_full_rule: "عرض القاعدة كاملة",
+  poa_missing_facts: "معلومات مطلوبة",
+  poa_check_notes: "سبب تعديل هذه النتيجة",
+  poa_no_reasons: "لم يتمكن النظام من تقديم سبب موثّق.",
+  poa_approve: "اعتماد", poa_reject: "رفض",
+  poa_decision_note: "ملاحظة (مطلوبة إذا خالفت النتيجة)",
+  poa_decided: "{decision} بواسطة {user}",
+  poa_decision_approved: "معتمد", poa_decision_rejected: "مرفوض",
+  poa_chat_title: "مناقشة النتائج",
+  poa_chat_placeholder: "اسأل عن نتيجة…",
+  poa_chat_send: "إرسال",
+  poa_chat_suggest_1: "لماذا لم يُسمح بهذا الإجراء؟",
+  poa_chat_suggest_2: "ما قاعدة البنك المركزي المطبقة هنا؟",
+  poa_chat_suggest_3: "ما المستندات التي أطلبها من العميل؟",
+  poa_reading: "جارٍ قراءة الوكالة…",
+  poa_checking: "جارٍ التحقق من كل إجراء…",
+});
+
+const POA_STEPS = ["upload", "confirm", "request", "check"];
+const POA_OUTCOME_KIND = { allowed: "verified", not_allowed: "flagged", needs_review: "review", refer: "ai" };
+const POA_STATUS_KIND = { created: "neutral", uploaded: "neutral", read: "ai", parsed: "ai", confirmed: "provisional",
+                          checked: "review", decided: "verified", failed: "flagged" };
+
+Object.assign(S, {
+  poaId: null, poa: null, poaStep: "upload", poaPage: 0,
+  poaCatalogue: null, poaRelationships: { en: [], ar: [] },
+  poaDraft: null, poaProposals: [], poaItems: null,
+});
+S.dash.poa = [];
+
+/* ------------------------------------------------------------
+   Small helpers
+   ------------------------------------------------------------ */
+function poaLabel(optionId) {
+  const option = (S.poaCatalogue || []).find((o) => o.option_id === optionId);
+  if (!option) return optionId || "";
+  return S.lang === "ar" ? option.label_ar : (option.label_en || option.label_ar);
+}
+
+function poaOptionSelect(name, selected, withNone, requestOnly) {
+  const groups = { general: [], special: [], shares: [] };
+  (S.poaCatalogue || []).filter((o) => !requestOnly || o.requestable)
+    .forEach((o) => { (groups[o.group] || (groups[o.group] = [])).push(o); });
+  const groupTitle = { general: S.lang === "ar" ? "خيارات عامة" : "General",
+                       special: S.lang === "ar" ? "خيارات خاصة" : "Account-specific",
+                       shares: S.lang === "ar" ? "خيارات الأسهم" : "Shares" };
+  return `<select class="bsf-input" name="${esc(name)}">
+    <option value="">${esc(withNone ? t("poa_not_in_najiz") : t("poa_choose_option"))}</option>
+    ${Object.keys(groups).map((g) => groups[g].length ? `<optgroup label="${esc(groupTitle[g] || g)}">
+      ${groups[g].map((o) => `<option value="${esc(o.option_id)}" ${o.option_id === selected ? "selected" : ""}>
+        ${esc(o.parent_id ? "— " : "")}${esc(S.lang === "ar" ? o.label_ar : o.label_en)}</option>`).join("")}
+    </optgroup>` : "").join("")}
+  </select>`;
+}
+
+function poaSubOptions(optionId) {
+  return (S.poaCatalogue || []).filter((o) => o.parent_id === optionId && (o.kind === "extension" || o.kind === "qualifier"));
+}
+
+function poaChoiceLabel(optionId, extensions) {
+  return [optionId].concat(extensions || []).filter(Boolean).map(poaLabel).join(" — ");
+}
+
+/* Checkboxes for the sub-options of the option chosen in a select (Step 3). */
+function poaSubOptionBoxes(key, optionId, checked) {
+  const subs = poaSubOptions(optionId);
+  if (!subs.length) return "";
+  const on = new Set(checked || []);
+  return ["extension", "qualifier"].map((kind) => {
+    const list = subs.filter((o) => o.kind === kind);
+    return list.length ? `<div class="poa-subs"><span class="bsf-caption">${esc(t(`poa_sub_${kind}`))}</span>
+      ${list.map((o) => `<label class="bsf-check"><input type="checkbox" data-sub-for="${esc(key)}" value="${esc(o.option_id)}"
+        ${on.has(o.option_id) ? "checked" : ""}><span dir="auto">${esc(poaLabel(o.option_id))}</span></label>`).join("")}
+    </div>` : "";
+  }).join("");
+}
+
+function poaCheckedSubs(key) {
+  return $$(`input[data-sub-for="${key}"]`).filter((i) => i.checked).map((i) => i.value);
+}
+
+function poaHighlight(text, start, end) {
+  const s = Math.max(0, Number(start) || 0), e = Math.max(s, Number(end) || 0);
+  return `${esc(text.slice(0, s))}<mark>${esc(text.slice(s, e))}</mark>${esc(text.slice(e))}`;
+}
+
+function poaOutcomeBadge(outcome, referTo) {
+  const label = t(`poa_outcome_${outcome}`) + (outcome === "refer" && referTo ? " " + t(`poa_refer_${referTo}`) : "");
+  return badge(label, POA_OUTCOME_KIND[outcome] || "neutral");
+}
+
+function poaPageImageUrl(pageId) {
+  return backendUrl("/poa/page_image") + "?" + new URLSearchParams({ verification_id: S.poaId, page_id: pageId });
+}
+
+async function poaEnsureCatalogue() {
+  if (S.poaCatalogue) return;
+  const [en, ar] = await Promise.all([apiGet("/poa/catalogue", { lang: "en" }), apiGet("/poa/catalogue", { lang: "ar" })]);
+  S.poaCatalogue = en.options || [];
+  S.poaRelationships = { en: en.relationships || [], ar: ar.relationships || [] };
+}
+
+/* ------------------------------------------------------------
+   Dashboard
+   ------------------------------------------------------------ */
+async function loadPoaList() {
+  try {
+    const data = await apiGet("/poa/list", { archived: S.dash.archived ? "true" : "" });
+    S.dash.poa = data.verifications || [];
+  } catch (error) {
+    S.dash.poa = [];
+  }
+  if (S.view === "library") renderPoaDashboard();
+}
+
+function renderPoaDashboard() {
+  const items = S.dash.poa || [];
+  html(region("dash-poa"), items.length ? `
+    <div class="bsf-table-scroll"><table class="bsf-table bsf-dash-table">
+      <thead><tr><th>${esc(t("poa_col_number"))}</th><th>${esc(t("poa_col_principal"))}</th>
+        <th>${esc(t("poa_col_agent"))}</th><th>${esc(t("poa_col_status"))}</th>
+        <th>${esc(t("poa_col_updated"))}</th><th></th></tr></thead>
+      <tbody>${items.map((v) => `<tr>
+        <td dir="auto"><button type="button" class="bsf-link bsf-dash-open" data-action="open-poa"
+            data-poa-id="${esc(v.verification_id)}">${esc(v.poa_number || v.verification_id.slice(-8))}</button></td>
+        <td dir="auto">${esc(v.principal_name || "—")}</td>
+        <td dir="auto">${esc(v.agent_name || "—")}</td>
+        <td>${badge(t(`poa_status_${v.status}`), POA_STATUS_KIND[v.status] || "neutral")}
+            ${v.decision ? `<span class="bsf-caption">${esc(v.decision)}</span>` : ""}</td>
+        <td>${esc(String(v.updated_at || "").slice(0, 16).replace("T", " "))}</td>
+        <td class="bsf-dash-actions">
+          <button type="button" class="bsf-btn bsf-btn-sm bsf-btn-primary" data-action="open-poa"
+            data-poa-id="${esc(v.verification_id)}">${esc(t("poa_open"))}</button>
+          <button type="button" class="bsf-btn bsf-btn-sm" data-action="archive-poa" data-poa-id="${esc(v.verification_id)}"
+            data-archived="${String(v.archived).toLowerCase() === "true" ? "0" : "1"}">
+            ${esc(t(String(v.archived).toLowerCase() === "true" ? "poa_restore" : "poa_archive"))}</button>
+        </td></tr>`).join("")}</tbody>
+    </table></div>` : `<div class="bsf-empty">${esc(t("poa_none_yet"))}</div>`);
+}
+
+/* ------------------------------------------------------------
+   Opening a verification
+   ------------------------------------------------------------ */
+async function openPoa(verificationId, step) {
+  try {
+    await poaEnsureCatalogue();
+    const snapshot = await apiGet("/poa/state", { verification_id: verificationId });
+    S.caseId = null;
+    S.snapshot = null;
+    S.poaId = verificationId;
+    S.poa = snapshot;
+    S.poaStep = step || snapshot.step || "upload";
+    S.poaPage = 0;
+    S.poaDraft = null;
+    S.poaProposals = [];
+    S.poaItems = null;
+    showView("poa");
+    renderSidebar();
+    renderPoa();
+    poaFollowJobs();
+  } catch (error) {
+    fail(error);
+  }
+}
+
+async function refreshPoa(step) {
+  if (!S.poaId) return;
+  S.poa = await apiGet("/poa/state", { verification_id: S.poaId });
+  if (step) S.poaStep = step;
+  renderPoa();
+}
+
+function poaFollowJobs() {
+  const jobs = (S.poa && S.poa.jobs) || {};
+  Object.keys(jobs).forEach((stage) => {
+    const job = jobs[stage];
+    if (!job || FOLLOWED_JOBS.has(job.job_id)) return;
+    FOLLOWED_JOBS.add(job.job_id);
+    html(region("poa-job"), jobMarkup(job.progress));
+    pollJob(job.job_id, (status) => html(region("poa-job"), jobMarkup(status.progress)))
+      .catch(fail)
+      .finally(() => {
+        FOLLOWED_JOBS.delete(job.job_id);
+        html(region("poa-job"), "");
+        refreshPoa(stage === "poa_upload" ? "confirm" : stage === "poa_check" ? "check" : null).catch(fail);
+      });
+  });
+}
+
+function poaReachable(step) {
+  const s = S.poa || {};
+  return step === "upload" || (step === "confirm" && s.parsed) || (step === "request" && s.confirmed)
+    || (step === "check" && s.results);
+}
+
+/* ------------------------------------------------------------
+   The screen
+   ------------------------------------------------------------ */
+function renderPoa() {
+  if (!S.poa) return;
+  const v = S.poa.verification || {};
+  region("poa-title").textContent = t("poa_title");
+  region("poa-ref").textContent = v.poa_number ? `${t("poa_col_number")}: ${v.poa_number}` : (v.verification_id || "");
+  const current = POA_STEPS.indexOf(S.poaStep);
+  const done = POA_STEPS.indexOf(S.poa.step);
+  html(region("poa-stepper"), POA_STEPS.map((step, i) => `
+    <button type="button" class="step-card ${i === current ? "current" : i < done || (step === "check" && S.poa.results) ? "complete" : "upcoming"}"
+      data-action="poa-step" data-step="${step}" ${poaReachable(step) ? "" : "disabled"}>
+      <span class="step-icon">${i + 1}</span><span class="step-label">${esc(t(`poa_step_${step}`))}</span>
+    </button>`).join(""));
+  html(region("poa-stale"), S.poa.stale ? alertBox(t("poa_stale"), "warn") : "");
+  const body = region("poa-body");
+  if (S.poaStep === "upload") html(body, poaUploadMarkup());
+  else if (S.poaStep === "confirm") html(body, poaConfirmMarkup());
+  else if (S.poaStep === "request") html(body, poaRequestMarkup());
+  else html(body, poaCheckMarkup());
+  const chat = region("poa-chat-log");
+  if (chat) chat.scrollTop = chat.scrollHeight;
+}
+
+/* Step 1 ---------------------------------------------------- */
+function poaUploadMarkup() {
+  const docs = S.poa.documents || [];
+  const uploaded = docs.length ? `
+    <div class="bsf-alert bsf-alert-info">${esc(t("poa_uploaded_file"))}: <strong dir="auto">${esc(docs[0].original_filename)}</strong>
+      · ${esc(t("poa_pages"))}: ${esc((S.poa.pages || []).length)}</div>
+    ${S.poa.parsed ? `<button type="button" class="bsf-btn bsf-btn-primary" data-action="poa-step" data-step="confirm">
+      ${esc(t("poa_continue"))}</button>` : ""}` : "";
+  return `
+    <h3 class="bsf-section-title">${esc(t("poa_upload_title"))}</h3>
+    <p class="bsf-caption">${esc(t("poa_upload_caption"))}</p>
+    ${uploaded}
+    ${S.poa.confirmed ? "" : `
+    <div class="bsf-btn-row">
+      <input type="file" accept="application/pdf,.pdf" class="bsf-input" data-poa-file id="poa-file">
+      <button type="button" class="bsf-btn bsf-btn-primary" data-action="poa-upload">${esc(t("poa_upload_and_read"))}</button>
+    </div>`}`;
+}
+
+/* Step 2 ---------------------------------------------------- */
+function poaConfirmSource() {
+  return S.poa.confirmed || S.poa.parsed || {};
+}
+
+function poaCurrentItems() {
+  if (!S.poaItems) {
+    S.poaItems = ((poaConfirmSource().items || {}).options || []).map((o) => ({
+      option_id: o.option_id, numbers: ((o.values || {}).numbers || []).join(", "), bank: (o.values || {}).bank || "",
+      segment: o.segment || "",
+    }));
+  }
+  return S.poaItems;
+}
+
+function poaConfirmMarkup() {
+  const p = poaConfirmSource();
+  const h = p.header || {};
+  const scope = p.scope || {};
+  const pages = S.poa.pages || [];
+  const page = pages[S.poaPage] || pages[0];
+  const field = (name, label, value) => `<label class="bsf-field"><span>${esc(t(label))}</span>
+    <input class="bsf-input" data-poa-edit="${name}" value="${esc(value || "")}" dir="auto"></label>`;
+  const dateFields = (key, label) => `<div class="poa-date"><span class="poa-date-label">${esc(t(label))}</span>
+    ${field(`${key}.hijri`, "poa_hijri", (h[key] || {}).hijri)}
+    ${field(`${key}.gregorian`, "poa_gregorian", (h[key] || {}).gregorian)}</div>`;
+  const roleSelect = (role) => `<select class="bsf-input" data-party-field="role">
+    ${["principal", "agent", "other"].map((r) => `<option value="${r}" ${r === role ? "selected" : ""}>${esc(t(`poa_role_${r}`))}</option>`).join("")}
+  </select>`;
+  const flags = (p.flags || []);
+  const items = poaCurrentItems();
+  const optionInfo = (id) => (S.poaCatalogue || []).find((o) => o.option_id === id) || {};
+  return `
+    <h3 class="bsf-section-title">${esc(t("poa_confirm_title"))}</h3>
+    <p class="bsf-caption">${esc(t("poa_confirm_caption"))}</p>
+    <div class="poa-split">
+      <div class="poa-page-view">
+        ${pages.length > 1 ? `<div class="bsf-btn-row">${pages.map((pg, i) => `<button type="button"
+          class="bsf-btn bsf-btn-sm ${i === S.poaPage ? "bsf-btn-primary" : ""}" data-action="poa-page" data-index="${i}">
+          ${esc(t("poa_page"))} ${esc(pg.page_number)}</button>`).join("")}</div>` : ""}
+        ${page ? `<img src="${esc(poaPageImageUrl(page.page_id))}" alt="">` : ""}
+      </div>
+      <div class="poa-form" data-region="poa-confirm-form">
+        <h4 class="bsf-subsection">${esc(t("poa_flags"))}</h4>
+        ${flags.length ? flags.map((f) => alertBox(S.lang === "ar" ? f.message_ar : f.message_en,
+            f.severity === "blocking" ? "flag" : f.severity === "review" ? "warn" : "info")).join("")
+          : alertBox(t("poa_no_flags"), "ok")}
+
+        <h4 class="bsf-subsection">${esc(t("poa_header"))}</h4>
+        <div class="poa-grid">
+          ${field("poa_number", "poa_number", h.poa_number)}
+          ${field("poa_status", "poa_status", h.poa_status)}
+          ${field("poa_source", "poa_source", h.poa_source)}
+        </div>
+        <div class="poa-grid">${dateFields("issue_date", "poa_issue_date")}${dateFields("expiry_date", "poa_expiry_date")}</div>
+
+        <h4 class="bsf-subsection">${esc(t("poa_parties"))}</h4>
+        <div class="bsf-table-scroll"><table class="bsf-table poa-parties">
+          <thead><tr><th>${esc(t("poa_role"))}</th><th>${esc(t("poa_name"))}</th><th>${esc(t("poa_nationality"))}</th>
+            <th>${esc(t("poa_id_type"))}</th><th>${esc(t("poa_id_number"))}</th><th>${esc(t("poa_capacity"))}</th></tr></thead>
+          <tbody>${(p.parties || []).map((party) => `<tr data-party-index="${esc(party.index)}" data-party-role-ar="${esc(party.role_ar || "")}">
+            <td>${roleSelect(party.role)}</td>
+            ${["name", "nationality", "id_type", "id_number", "capacity"].map((k) => `<td>
+              <input class="bsf-input" data-party-field="${k}" value="${esc(party[k] || "")}" dir="auto"></td>`).join("")}
+          </tr>`).join("")}</tbody>
+        </table></div>
+
+        <h4 class="bsf-subsection">${esc(t("poa_scope"))}</h4>
+        <ul class="poa-scope-lines">${(scope.lines || []).map((l) => `<li dir="auto">${esc(l)}</li>`).join("")}</ul>
+        <label class="bsf-check"><input type="checkbox" data-poa-edit="scope.delegation_allowed" ${scope.delegation_allowed ? "checked" : ""}>
+          <span>${esc(t("poa_delegation"))}</span></label>
+        <div class="poa-grid">
+          ${field("scope.inheritance_from", "poa_inheritance", scope.inheritance_from)}
+          ${field("scope.country", "poa_country", scope.country)}
+        </div>
+
+        <h4 class="bsf-subsection">${esc(t("poa_items"))}</h4>
+        <div class="poa-items">${items.map((item, i) => {
+          const info = optionInfo(item.option_id);
+          return `<div class="poa-item">
+            <span class="poa-item-label" dir="auto">${esc(poaLabel(item.option_id))}</span>
+            ${["account_number", "cheque_number", "portfolio_numbers"].includes(info.input_type) ? `<input class="bsf-input bsf-input-sm"
+              data-item-index="${i}" data-item-field="numbers" value="${esc(item.numbers)}" placeholder="${esc(t("poa_account_numbers"))}">` : ""}
+            ${info.input_type === "bank_name" ? `<input class="bsf-input bsf-input-sm" data-item-index="${i}" data-item-field="bank"
+              value="${esc(item.bank)}" placeholder="${esc(t("poa_bank"))}" dir="auto">` : ""}
+            <button type="button" class="bsf-btn bsf-btn-sm" data-action="poa-item-remove" data-index="${i}" aria-label="${esc(t("poa_remove"))}">×</button>
+          </div>`;
+        }).join("")}</div>
+        <div class="bsf-btn-row">${poaOptionSelect("poa-add-item")}
+          <button type="button" class="bsf-btn" data-action="poa-item-add">${esc(t("poa_add_item"))}</button></div>
+
+        <div class="bsf-btn-row">
+          <button type="button" class="bsf-btn bsf-btn-primary" data-action="poa-confirm">
+            ${esc(t(S.poa.confirmed ? "poa_reconfirm_btn" : "poa_confirm_btn"))}</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function poaSyncItemsFromDom() {
+  $$("[data-item-index]").forEach((input) => {
+    const item = (S.poaItems || [])[Number(input.dataset.itemIndex)];
+    if (item) item[input.dataset.itemField] = input.value;
+  });
+}
+
+function poaCollectEdits() {
+  poaSyncItemsFromDom();
+  const form = region("poa-confirm-form");
+  const edits = { header: { issue_date: {}, expiry_date: {} }, scope: {} };
+  $$("[data-poa-edit]", form).forEach((input) => {
+    const [a, b] = input.dataset.poaEdit.split(".");
+    const value = input.type === "checkbox" ? input.checked : input.value;
+    if (a === "scope") edits.scope[b] = value;
+    else if (b) edits.header[a][b] = value;
+    else edits.header[a] = value;
+  });
+  edits.parties = $$("tr[data-party-index]", form).map((row) => {
+    const party = { index: row.dataset.partyIndex };
+    $$("[data-party-field]", row).forEach((input) => { party[input.dataset.partyField] = input.value; });
+    party.role_ar = party.role === "principal" ? "موكل" : party.role === "agent" ? "وكيل" : row.dataset.partyRoleAr;
+    return party;
+  });
+  edits.items = (S.poaItems || []).map((item) => ({
+    option_id: item.option_id, segment: item.segment,
+    numbers: String(item.numbers || "").split(/[,\s،]+/).filter(Boolean), bank: item.bank,
+  }));
+  return edits;
+}
+
+/* Step 3 ---------------------------------------------------- */
+function poaDraft() {
+  if (!S.poaDraft) {
+    const r = S.poa.request;
+    S.poaDraft = r ? {
+      counter_party_index: (r.counter_party || {}).index || "", relationship: r.relationship || "",
+      principal_final_exit: !!r.principal_final_exit, relationship_proof_seen: !!r.relationship_proof_seen,
+      agent_iqama_valid: r.agent_iqama_valid === true ? "yes" : r.agent_iqama_valid === false ? "no" : "",
+      employee_note: r.employee_note || "",
+      actions: (r.actions || []).map((a) => Object.assign({}, a)),
+    } : {
+      counter_party_index: ((poaConfirmSource().parties || []).find((p) => p.role === "agent") || {}).index || "",
+      relationship: "", principal_final_exit: false, relationship_proof_seen: false, agent_iqama_valid: "",
+      employee_note: "", actions: [],
+    };
+  }
+  return S.poaDraft;
+}
+
+function poaSyncDraftFromDom() {
+  const d = poaDraft();
+  $$("[data-draft]").forEach((input) => {
+    d[input.dataset.draft] = input.type === "checkbox" ? input.checked : input.value;
+  });
+  $$("[data-action-index]").forEach((input) => {
+    const action = d.actions[Number(input.dataset.actionIndex)];
+    if (action) action[input.dataset.actionField] = input.type === "checkbox" ? input.checked : input.value;
+  });
+  $$("[data-proposal-index]").forEach((input) => {
+    const p = S.poaProposals[Number(input.dataset.proposalIndex)];
+    if (p) p[input.dataset.proposalField] = input.value;
+  });
+}
+
+function poaRequestMarkup() {
+  const d = poaDraft();
+  const parties = (S.poa.confirmed || {}).parties || [];
+  const counter = parties.find((p) => String(p.index) === String(d.counter_party_index)) || {};
+  const nonSaudi = counter.nationality && !/^سعودي|^saudi/i.test(counter.nationality);
+  const rels = S.poaRelationships[S.lang] || S.poaRelationships.en;
+  return `
+    <h3 class="bsf-section-title">${esc(t("poa_request_title"))}</h3>
+    <div class="poa-grid">
+      <label class="bsf-field"><span>${esc(t("poa_counter_party"))}</span>
+        <select class="bsf-input" data-draft="counter_party_index">
+          <option value="">${esc(t("poa_choose"))}</option>
+          ${parties.map((p) => `<option value="${esc(p.index)}" ${String(p.index) === String(d.counter_party_index) ? "selected" : ""}>
+            ${esc(p.name)} — ${esc(t(`poa_role_${p.role}`))}</option>`).join("")}
+        </select></label>
+      <label class="bsf-field"><span>${esc(t("poa_relationship"))}</span>
+        <select class="bsf-input" data-draft="relationship">
+          <option value="">${esc(t("poa_choose"))}</option>
+          ${rels.map((r) => `<option value="${esc(r.value)}" ${r.value === d.relationship ? "selected" : ""}>${esc(r.label)}</option>`).join("")}
+        </select></label>
+      ${nonSaudi ? `<label class="bsf-field"><span>${esc(t("poa_iqama"))}</span>
+        <select class="bsf-input" data-draft="agent_iqama_valid">
+          ${[["", "poa_unknown"], ["yes", "poa_yes"], ["no", "poa_no"]].map(([v, k]) =>
+            `<option value="${v}" ${d.agent_iqama_valid === v ? "selected" : ""}>${esc(t(k))}</option>`).join("")}
+        </select></label>` : ""}
+    </div>
+    <label class="bsf-check"><input type="checkbox" data-draft="relationship_proof_seen" ${d.relationship_proof_seen ? "checked" : ""}>
+      <span>${esc(t("poa_proof_seen"))}</span></label>
+    <label class="bsf-check"><input type="checkbox" data-draft="principal_final_exit" ${d.principal_final_exit ? "checked" : ""}>
+      <span>${esc(t("poa_final_exit"))}</span></label>
+
+    <h4 class="bsf-subsection">${esc(t("poa_actions"))}</h4>
+    ${d.actions.length ? `<div class="bsf-table-scroll"><table class="bsf-table">
+      <thead><tr><th>#</th><th>${esc(t("poa_action"))}</th><th>${esc(t("poa_najiz_option"))}</th>
+        <th>${esc(t("poa_account"))}</th><th>${esc(t("poa_dormant"))}</th><th></th></tr></thead>
+      <tbody>${d.actions.map((a, i) => `<tr>
+        <td>${i + 1}</td>
+        <td dir="auto">${esc(S.lang === "ar" ? a.action_text_ar : (a.action_text_en || a.action_text_ar))}
+          <div>${badge(t(a.source === "typed" ? "poa_source_typed" : "poa_source_picked"), a.source === "typed" ? "ai" : "neutral")}</div>
+          ${a.typed_text ? `<div class="bsf-caption" dir="auto">${esc(t("poa_your_words"))}: ${esc(a.typed_text)}</div>` : ""}</td>
+        <td dir="auto">${esc(a.option_id ? poaChoiceLabel(a.option_id, a.extensions) : t("poa_not_in_najiz"))}</td>
+        <td><input class="bsf-input bsf-input-sm" data-action-index="${i}" data-action-field="account_number"
+          value="${esc(a.account_number || "")}" inputmode="numeric"></td>
+        <td><input type="checkbox" data-action-index="${i}" data-action-field="dormant_account" ${a.dormant_account ? "checked" : ""}></td>
+        <td><button type="button" class="bsf-btn bsf-btn-sm" data-action="poa-remove-action" data-index="${i}">${esc(t("poa_remove"))}</button></td>
+      </tr>`).join("")}</tbody></table></div>` : `<div class="bsf-empty">${esc(t("poa_no_actions"))}</div>`}
+
+    <div class="poa-two">
+      <div class="poa-box">
+        <h4 class="bsf-subsection">${esc(t("poa_pick_title"))}</h4>
+        ${poaOptionSelect("poa-pick-option", "", false, true)}
+        <div data-sub-box="pick"></div>
+        <input class="bsf-input" id="poa-pick-account" placeholder="${esc(t("poa_account"))}" inputmode="numeric">
+        <button type="button" class="bsf-btn" data-action="poa-add-picked">${esc(t("poa_add"))}</button>
+      </div>
+      <div class="poa-box">
+        <h4 class="bsf-subsection">${esc(t("poa_typed_title"))}</h4>
+        <p class="bsf-caption">${esc(t("poa_typed_caption"))}</p>
+        <textarea class="bsf-input" id="poa-typed" rows="3" dir="auto" placeholder="${esc(t("poa_typed_placeholder"))}"></textarea>
+        <button type="button" class="bsf-btn" data-action="poa-interpret">${esc(t("poa_interpret"))}</button>
+      </div>
+    </div>
+    ${S.poaProposals.length ? `<div class="poa-box">
+      <h4 class="bsf-subsection">${esc(t("poa_proposals"))}</h4>
+      ${S.poaProposals.map((p, i) => `<div class="poa-proposal">
+        <input class="bsf-input" data-proposal-index="${i}" data-proposal-field="action_text_ar" value="${esc(p.action_text_ar)}" dir="auto">
+        <div class="poa-proposal-row">
+          <span data-proposal-option="${i}">${poaOptionSelect(`proposal-option-${i}`, p.option_id, true, true)}</span>
+          <input class="bsf-input bsf-input-sm" data-proposal-index="${i}" data-proposal-field="account_number"
+            value="${esc(p.account_number || "")}" placeholder="${esc(t("poa_account"))}">
+          <button type="button" class="bsf-btn bsf-btn-sm bsf-btn-primary" data-action="poa-accept-proposal" data-index="${i}">${esc(t("poa_accept"))}</button>
+          <button type="button" class="bsf-btn bsf-btn-sm" data-action="poa-discard-proposal" data-index="${i}">${esc(t("poa_discard"))}</button>
+        </div>
+        <div data-sub-box="proposal-${i}">${poaSubOptionBoxes(`proposal-${i}`, p.option_id, p.extensions)}</div>
+        ${p.note ? `<div class="bsf-caption" dir="auto">${esc(p.note)}</div>` : ""}
+      </div>`).join("")}
+    </div>` : ""}
+    <div class="bsf-btn-row">
+      <label class="bsf-field bsf-field-grow"><span>${esc(t("poa_note"))}</span>
+        <input class="bsf-input" data-draft="employee_note" value="${esc(d.employee_note)}" dir="auto"></label>
+    </div>
+    <div class="bsf-btn-row">
+      <button type="button" class="bsf-btn bsf-btn-primary" data-action="poa-run-check">
+        ${esc(t(S.poa.results ? "poa_rerun_check" : "poa_run_check"))}</button>
+    </div>`;
+}
+
+/* Step 4 ---------------------------------------------------- */
+function poaReasonMarkup(reason) {
+  const ev = reason.evidence || {};
+  const sama = ev.sama;
+  const poa = ev.poa;
+  const text = S.lang === "ar" ? (reason.reason_ar || reason.reason_en) : (reason.reason_en || reason.reason_ar);
+  return `<div class="poa-reason">
+    <p dir="auto">${esc(text)}</p>
+    ${sama ? `<div class="poa-evidence poa-evidence-sama">
+      <div class="poa-evidence-title">${esc(t("poa_sama_rule"))}</div>
+      <div class="poa-evidence-ref" dir="rtl">${esc(sama.reference)} · ص ${esc(sama.pages_label)}</div>
+      <blockquote dir="rtl">${esc(sama.text.slice(sama.sentence.start, sama.sentence.end))}</blockquote>
+      <details><summary>${esc(t("poa_show_full_rule"))}</summary>
+        <div class="poa-rule-text" dir="rtl">${poaHighlight(sama.text, sama.highlight.start, sama.highlight.end)}</div>
+      </details>
+    </div>` : ""}
+    ${poa ? `<div class="poa-evidence poa-evidence-poa">
+      <div class="poa-evidence-title">${esc(t("poa_poa_evidence"))} · ${esc(t("poa_page"))} ${esc(poa.page_number)}</div>
+      <div dir="rtl">${poaHighlight(poa.line, poa.highlight_in_line.start, poa.highlight_in_line.end)}</div>
+    </div>` : ""}
+  </div>`;
+}
+
+function poaResultMarkup(r) {
+  const a = r.action || {};
+  const decision = (S.poa.decisions || {})[String(a.index)];
+  const coverage = (r.coverage || {}).status;
+  return `<article class="poa-result poa-result-${esc(r.outcome)}">
+    <header class="poa-result-head">
+      <span class="poa-result-num">${esc(a.index)}</span>
+      <div class="poa-result-title" dir="auto">${esc(S.lang === "ar" ? a.action_text_ar : (a.action_text_en || a.action_text_ar))}
+        ${a.account_number ? `<span class="bsf-caption"> · ${esc(a.account_number)}</span>` : ""}</div>
+      ${poaOutcomeBadge(r.outcome, r.refer_to)}
+    </header>
+    ${coverage ? `<div class="bsf-caption">${esc(t(`poa_coverage_${coverage}`))}
+      ${r.coverage_evidence ? ` — <span dir="rtl">«${esc(r.coverage_evidence.quote_as_written)}»</span>` : ""}</div>` : ""}
+    ${(r.reasons || []).length ? r.reasons.map(poaReasonMarkup).join("") : alertBox(t("poa_no_reasons"), "warn")}
+    ${(r.missing_facts || []).length ? `<div class="poa-sub"><strong>${esc(t("poa_missing_facts"))}:</strong>
+      <ul>${r.missing_facts.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></div>` : ""}
+    ${(r.guard_notes || []).length ? `<details class="poa-sub"><summary>${esc(t("poa_check_notes"))}</summary>
+      <ul>${r.guard_notes.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></details>` : ""}
+    <footer class="poa-decision">
+      ${decision ? `${badge(t("poa_decided", { decision: t(`poa_decision_${decision.decision}`), user: decision.decided_by }),
+          decision.decision === "approved" ? "verified" : "flagged")}
+          ${decision.note ? `<span class="bsf-caption" dir="auto">${esc(decision.note)}</span>` : ""}` : `
+        <input class="bsf-input" id="poa-note-${esc(a.index)}" placeholder="${esc(t("poa_decision_note"))}" dir="auto"
+          ${S.poa.stale ? "disabled" : ""}>
+        <button type="button" class="bsf-btn bsf-btn-primary bsf-btn-sm" data-action="poa-decide" data-index="${esc(a.index)}"
+          data-decision="approved" ${S.poa.stale ? "disabled" : ""}>${esc(t("poa_approve"))}</button>
+        <button type="button" class="bsf-btn bsf-btn-sm" data-action="poa-decide" data-index="${esc(a.index)}"
+          data-decision="rejected" ${S.poa.stale ? "disabled" : ""}>${esc(t("poa_reject"))}</button>`}
+    </footer>
+  </article>`;
+}
+
+function poaCheckMarkup() {
+  const results = S.poa.results || [];
+  const summary = S.poa.summary || {};
+  const messages = S.poa.messages || [];
+  return `
+    <div class="poa-summary">${["allowed", "not_allowed", "needs_review", "refer"].map((o) =>
+      `<span class="poa-pill">${badge(t(`poa_outcome_${o}`), POA_OUTCOME_KIND[o])} <strong>${esc(summary[o] || 0)}</strong></span>`).join("")}
+      <button type="button" class="bsf-btn bsf-btn-sm" data-action="poa-step" data-step="request">${esc(t("poa_step_request"))}</button>
+    </div>
+    <div class="poa-results">${results.map(poaResultMarkup).join("")}</div>
+    <section class="poa-chat">
+      <h3 class="bsf-section-title">${esc(t("poa_chat_title"))}</h3>
+      <div class="bsf-chat" data-region="poa-chat-log">${messages.map((m) => `
+        <div class="bsf-msg bsf-msg-${m.role === "user" ? "user" : "assistant"}" dir="auto">${esc(m.message_text)}
+          ${(m.citations || []).filter((c) => c.kind === "sama").map((c) => `<div class="poa-cite" dir="rtl">
+            ${esc(c.reference)} · ص ${esc((c.pages || [])[0])} — «${esc(c.sama_quote)}»</div>`).join("")}
+        </div>`).join("")}</div>
+      <div data-region="poa-chat-job"></div>
+      <div class="bsf-btn-row">${["poa_chat_suggest_1", "poa_chat_suggest_2", "poa_chat_suggest_3"].map((k) =>
+        `<button type="button" class="bsf-btn bsf-btn-sm" data-action="poa-suggest" data-question="${esc(t(k))}">${esc(t(k))}</button>`).join("")}</div>
+      <form class="bsf-chat-form" data-form="poa-ask">
+        <input class="bsf-input" name="question" placeholder="${esc(t("poa_chat_placeholder"))}" dir="auto" autocomplete="off">
+        <button type="submit" class="bsf-btn bsf-btn-primary">${esc(t("poa_chat_send"))}</button>
+      </form>
+    </section>`;
+}
+
+async function poaAsk(question) {
+  if (!String(question || "").trim()) return;
+  S.poa.messages = (S.poa.messages || []).concat([{ role: "user", message_text: question }]);
+  renderPoa();
+  try {
+    await runJob(apiPost("/poa/discuss", { verification_id: S.poaId, question, language: S.lang }), "poa-chat-job");
+    await refreshPoa();
+  } catch (error) {
+    fail(error);
+    await refreshPoa();
+  }
+}
+
+/* ------------------------------------------------------------
+   Actions and forms (added to the app's delegated handlers)
+   ------------------------------------------------------------ */
+Object.assign(ACTIONS, {
+  "new-poa": async () => {
+    try {
+      const created = await apiPost("/poa/create", {});
+      await openPoa(created.verification.verification_id, "upload");
+    } catch (error) { fail(error); }
+  },
+
+  "open-poa": (el) => openPoa(el.dataset.poaId),
+
+  "archive-poa": async (el) => {
+    try {
+      await apiPost("/poa/archive", { verification_id: el.dataset.poaId, archived: el.dataset.archived === "1" });
+      loadPoaList();
+    } catch (error) { fail(error); }
+  },
+
+  "poa-step": (el) => {
+    if (S.poaStep === "request") poaSyncDraftFromDom();
+    if (S.poaStep === "confirm") poaSyncItemsFromDom();
+    S.poaStep = el.dataset.step;
+    renderPoa();
+  },
+
+  "poa-page": (el) => { poaSyncItemsFromDom(); S.poaPage = Number(el.dataset.index) || 0; renderPoa(); },
+
+  "poa-upload": async () => {
+    const input = document.getElementById("poa-file");
+    const file = input && input.files && input.files[0];
+    if (!file) { toast(t("poa_choose_file"), "err"); return; }
+    const form = new FormData();
+    form.append("verification_id", S.poaId);
+    form.append("file", file, file.name);
+    try {
+      await runJob(apiUpload("/poa/upload", form), "poa-job");
+      S.poaItems = null;
+      await refreshPoa("confirm");
+    } catch (error) { fail(error); await refreshPoa(); }
+  },
+
+  "poa-item-remove": (el) => {
+    poaSyncItemsFromDom();
+    S.poaItems.splice(Number(el.dataset.index), 1);
+    renderPoa();
+  },
+
+  "poa-item-add": () => {
+    poaSyncItemsFromDom();
+    const select = $('select[name="poa-add-item"]');
+    if (!select || !select.value) return;
+    poaCurrentItems().push({ option_id: select.value, numbers: "", bank: "", segment: "" });
+    renderPoa();
+  },
+
+  "poa-confirm": async () => {
+    try {
+      await apiPost("/poa/confirm", { verification_id: S.poaId, edits: poaCollectEdits() });
+      S.poaItems = null;
+      S.poaDraft = null;
+      await refreshPoa("request");
+    } catch (error) { fail(error); }
+  },
+
+  "poa-add-picked": () => {
+    poaSyncDraftFromDom();
+    const select = $('select[name="poa-pick-option"]');
+    if (!select || !select.value) return;
+    const extensions = poaCheckedSubs("pick");
+    const labelOf = (id, key) => ((S.poaCatalogue || []).find((o) => o.option_id === id) || {})[key] || "";
+    const ids = [select.value].concat(extensions);
+    poaDraft().actions.push({
+      source: "picked", option_id: select.value, extensions,
+      action_text_ar: ids.map((id) => labelOf(id, "label_ar")).join(" — "),
+      action_text_en: ids.map((id) => labelOf(id, "label_en")).join(" — "),
+      account_number: ($("#poa-pick-account") || {}).value || "", dormant_account: false, confirmed: true,
+    });
+    renderPoa();
+  },
+
+  "poa-interpret": async () => {
+    poaSyncDraftFromDom();
+    const text = ($("#poa-typed") || {}).value || "";
+    if (!text.trim()) return;
+    try {
+      const out = await runJob(apiPost("/poa/interpret", { verification_id: S.poaId, text }), "poa-job");
+      S.poaProposals = S.poaProposals.concat(out.proposals || []);
+      renderPoa();
+    } catch (error) { fail(error); }
+  },
+
+  "poa-accept-proposal": (el) => {
+    poaSyncDraftFromDom();
+    const i = Number(el.dataset.index);
+    const proposal = Object.assign({}, S.poaProposals[i]);
+    const select = $(`select[name="proposal-option-${i}"]`);
+    proposal.option_id = select ? select.value : proposal.option_id;
+    proposal.extensions = proposal.option_id ? poaCheckedSubs(`proposal-${i}`) : [];
+    proposal.confirmed = true;
+    poaDraft().actions.push(proposal);
+    S.poaProposals.splice(i, 1);
+    renderPoa();
+  },
+
+  "poa-discard-proposal": (el) => {
+    poaSyncDraftFromDom();
+    S.poaProposals.splice(Number(el.dataset.index), 1);
+    renderPoa();
+  },
+
+  "poa-remove-action": (el) => {
+    poaSyncDraftFromDom();
+    poaDraft().actions.splice(Number(el.dataset.index), 1);
+    renderPoa();
+  },
+
+  "poa-run-check": async () => {
+    poaSyncDraftFromDom();
+    const d = poaDraft();
+    const body = {
+      verification_id: S.poaId, counter_party_index: d.counter_party_index, relationship: d.relationship,
+      principal_final_exit: !!d.principal_final_exit, relationship_proof_seen: !!d.relationship_proof_seen,
+      agent_iqama_valid: d.agent_iqama_valid === "yes" ? true : d.agent_iqama_valid === "no" ? false : null,
+      employee_note: d.employee_note,
+      actions: d.actions.map((a) => Object.assign({}, a, { dormant_account: !!a.dormant_account })),
+    };
+    try {
+      await apiPost("/poa/request", body);
+      S.poaStep = "check";
+      renderPoa();
+      html(region("poa-body"), "");
+      await runJob(apiPost("/poa/check", { verification_id: S.poaId }), "poa-job");
+      await refreshPoa("check");
+    } catch (error) { fail(error); await refreshPoa(); }
+  },
+
+  "poa-decide": async (el) => {
+    const index = el.dataset.index;
+    const note = ($(`#poa-note-${index}`) || {}).value || "";
+    try {
+      await apiPost("/poa/decision", { verification_id: S.poaId, action_index: Number(index),
+                                       decision: el.dataset.decision, note });
+      await refreshPoa();
+    } catch (error) { fail(error); }
+  },
+
+  "poa-suggest": (el) => poaAsk(el.dataset.question),
+});
+
+Object.assign(FORMS, {
+  "poa-ask": (form) => {
+    const input = form.querySelector('input[name="question"]');
+    const question = input.value;
+    input.value = "";
+    poaAsk(question);
+  },
+});
+
+
+/* Step 3: when a Najiz option is chosen, show its sub-options under it. */
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (!select || select.tagName !== "SELECT") return;
+  let key = "";
+  if (select.name === "poa-pick-option") key = "pick";
+  const m = /^proposal-option-(\d+)$/.exec(select.name || "");
+  if (m) key = `proposal-${m[1]}`;
+  if (!key) return;
+  const box = document.querySelector(`[data-sub-box="${key}"]`);
+  if (box) box.innerHTML = poaSubOptionBoxes(key, select.value, []);
+});
+
+/* ============================================================
    Boot
    ============================================================ */
 async function init() {
@@ -5029,4 +5998,3 @@ if (document.readyState === "loading") {
 } else {
   init();
 }
-

@@ -80,6 +80,7 @@ from legal_platform.interview_state import persist_interview_state
 from legal_platform.case_summary import generate_case_summary, approve_case_summary
 from legal_platform.attorney_workbench import answer_case_question, revise_bilingual_pleading
 from legal_platform.audit import audit
+from legal_platform import poa_intake, poa_request, poa_workbench
 from legal_platform.agreement_workbench import (
     AGREEMENT_TYPES, RELATIONSHIP_TYPES, classify_agreement, extract_clause_map,
     run_agreement_review, save_agreement_state, load_agreement_states,
@@ -1046,7 +1047,10 @@ def _authorise_request():
     status, message = access.authorise(user, case_id, job_case)
     if status != 200:
         return jsonify({"error": message}), status
+    if "/poa/" in request.path:
+        return _authorise_poa_request()
     return None
+
 
 
 @app.route("/me")
@@ -3104,3 +3108,195 @@ def agreement_discuss():
 
     _run_async(job_id, task, session_id=session_id, use_case="agreement")
     return jsonify({"job_id": job_id})
+
+def _poa_id():
+    body = request.get_json(silent=True) if request.is_json else None
+    for source in (request.args, request.form, body if isinstance(body, dict) else {}):
+        try:
+            value = source.get("verification_id")
+        except Exception:
+            value = None
+        if value:
+            return str(value).strip()
+    return ""
+ 
+ 
+def _authorise_poa_request():
+    """Called from _authorise_request for /poa/ paths."""
+    verification_id = _poa_id()
+    if verification_id:
+        status, message = poa_intake.authorise(g.user, verification_id)
+        if status != 200:
+            return jsonify({"error": message}), status
+    elif not g.user:
+        return jsonify({"error": "Please sign in to Dataiku to use the workbench."}), 401
+    return None
+ 
+ 
+def _poa_error(error):
+    """ValueError -> 400 with its message (shown on screen), KeyError -> 404."""
+    if isinstance(error, KeyError):
+        return jsonify({"error": str(error).strip("'\"") or "Not found."}), 404
+    return jsonify({"error": str(error)}), 400
+ 
+ 
+def _poa_job(verification_id, stage, task):
+    """Run task(job_id) in the background; a second click on the same step of
+    the same verification follows the running job instead of starting another."""
+    with JOBS_LOCK:
+        for job_id, job in JOBS.items():
+            if job["status"] == "running" and job.get("poa_id") == verification_id and job.get("stage") == stage:
+                return jsonify({"job_id": job_id, "already_running": True})
+    job_id = _new_job("", stage)                 # case_id stays empty: POA jobs are checked by user
+    with JOBS_LOCK:
+        JOBS[job_id]["poa_id"] = verification_id
+    _run_async(job_id, lambda: task(job_id), use_case="poa")
+    return jsonify({"job_id": job_id})
+ 
+ 
+@app.route("/poa/list")
+def poa_list():
+    archived = str(request.args.get("archived", "")).lower() == "true"
+    return _ok({"verifications": poa_intake.list_verifications(g.user, include_archived=archived)})
+ 
+ 
+@app.route("/poa/create", methods=["POST"])
+def poa_create():
+    try:
+        return _ok({"verification": poa_workbench.create(g.user)})
+    except (ValueError, KeyError, PermissionError) as error:
+        return _poa_error(error)
+ 
+ 
+@app.route("/poa/catalogue")
+def poa_catalogue_route():
+    language = "en" if request.args.get("lang") == "en" else "ar"
+    return _ok({"options": poa_workbench.catalogue_for_screen(language),
+                "relationships": poa_request.relationship_choices(language)})
+ 
+ 
+@app.route("/poa/state")
+def poa_state():
+    verification_id = _poa_id()
+    if not verification_id:
+        return jsonify({"error": "verification_id is required"}), 400
+    snapshot = poa_workbench.snapshot(verification_id)
+    with JOBS_LOCK:
+        snapshot["jobs"] = {job["stage"]: {"job_id": job_id, "progress": dict(job["progress"])}
+                            for job_id, job in JOBS.items()
+                            if job["status"] == "running" and job.get("poa_id") == verification_id}
+    return _ok(snapshot)
+ 
+ 
+@app.route("/poa/upload", methods=["POST"])
+def poa_upload():
+    verification_id = _poa_id()
+    uploaded = request.files.get("file")
+    if not verification_id or uploaded is None:
+        return jsonify({"error": "verification_id and a PDF file are required"}), 400
+    name, raw, mime = uploaded.filename, uploaded.read(), uploaded.mimetype
+    user = g.user
+ 
+    def task(job_id):
+        _set_phase(job_id, "reading", f"{name}: reading pages…")
+ 
+        def progress(current, total, page_number, state):
+            _set_phase(job_id, "reading", f"{name}: page {page_number}/{total} — {state}", current, total)
+ 
+        parsed = poa_workbench.upload(verification_id, name, raw, user, mime, progress=progress)
+        return {"step": "confirm", "flags": [f["code"] for f in parsed.get("flags") or []]}
+ 
+    return _poa_job(verification_id, "poa_upload", task)
+ 
+ 
+@app.route("/poa/page_image")
+def poa_page_image():
+    image = poa_workbench.page_image(_poa_id(), request.args.get("page_id", ""))
+    if not image:
+        return Response(status=404)
+    response = send_file(io.BytesIO(image), mimetype="image/png")
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return response
+ 
+ 
+@app.route("/poa/confirm", methods=["POST"])
+def poa_confirm():
+    body = request.get_json(force=True) or {}
+    try:
+        confirmed = poa_workbench.confirm_reading(_poa_id(), g.user, body.get("edits") or {})
+        return _ok({"confirmed": confirmed, "step": "request"})
+    except (ValueError, KeyError) as error:
+        return _poa_error(error)
+ 
+ 
+@app.route("/poa/interpret", methods=["POST"])
+def poa_interpret():
+    body = request.get_json(force=True) or {}
+    verification_id, text = _poa_id(), body.get("text", "")
+ 
+    def task(job_id):
+        _set_phase(job_id, "interpreting", "Reading the request…")
+        return {"proposals": poa_workbench.interpret(verification_id, text)}
+ 
+    if not str(text).strip():
+        return jsonify({"error": "Write what the customer wants first."}), 400
+    return _poa_job(verification_id, "poa_interpret", task)
+ 
+ 
+@app.route("/poa/request", methods=["POST"])
+def poa_save_request():
+    body = request.get_json(force=True) or {}
+    try:
+        saved = poa_workbench.set_request(_poa_id(), g.user, body)
+        return _ok({"request": saved, "step": "check"})
+    except (ValueError, KeyError) as error:
+        return _poa_error(error)
+ 
+ 
+@app.route("/poa/check", methods=["POST"])
+def poa_check():
+    verification_id, user = _poa_id(), g.user
+ 
+    def task(job_id):
+        _set_phase(job_id, "checking", "Checking each action against the POA and SAMA…")
+        out = poa_workbench.run_check(verification_id, user)
+        return {"summary": out["summary"]}
+ 
+    return _poa_job(verification_id, "poa_check", task)
+ 
+ 
+@app.route("/poa/decision", methods=["POST"])
+def poa_decision():
+    body = request.get_json(force=True) or {}
+    try:
+        entry = poa_workbench.decide(_poa_id(), g.user, int(body.get("action_index") or 0),
+                                     str(body.get("decision") or ""), str(body.get("note") or ""))
+        return _ok({"decision": entry})
+    except (ValueError, KeyError) as error:
+        return _poa_error(error)
+ 
+ 
+@app.route("/poa/discuss", methods=["POST"])
+def poa_discuss_route():
+    body = request.get_json(force=True) or {}
+    verification_id, user = _poa_id(), g.user
+    question, language = body.get("question", ""), body.get("language", "ar")
+    if not str(question).strip():
+        return jsonify({"error": "Write a question first."}), 400
+ 
+    def task(job_id):
+        _set_phase(job_id, "answering", "")
+        return poa_workbench.discuss(verification_id, user, question, language)
+ 
+    return _poa_job(verification_id, "poa_discuss", task)
+ 
+ 
+@app.route("/poa/archive", methods=["POST"])
+def poa_archive():
+    body = request.get_json(force=True) or {}
+    try:
+        row = poa_intake.update_verification(_poa_id(), g.user,
+                                             archived="true" if body.get("archived", True) else "false")
+        return _ok({"verification": row})
+    except (ValueError, KeyError) as error:
+        return _poa_error(error)
