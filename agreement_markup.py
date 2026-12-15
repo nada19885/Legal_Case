@@ -583,6 +583,16 @@ def _all_runs(block: dict):
         yield from block.get("runs") or []
 
 
+def edit_placements(pages: Any, documents: Any, clause_reviews: list, clause_map: Optional[dict] = None) -> tuple:
+    """(page rows, edits by id, page_id -> [(start, end, edit_id, kind)]):
+    where every change sits in the page texts, as contract_document places
+    it. Used to write the changes into an uploaded Word file."""
+    rows, _ = _page_rows(pages, documents)
+    clauses = {str(c.get("clause_id") or ""): c for c in (clause_map or {}).get("clauses") or [] if isinstance(c, dict)}
+    edits, placements, _ = _placements(rows, _with_derived_edits(clause_reviews, clause_map), clauses)
+    return rows, edits, placements
+
+
 def contract_document(pages: Any, documents: Any, clause_reviews: list, clause_map: Optional[dict] = None) -> dict:
     """The agreement's extracted text as one document, with each wording
     change in place (see the block format above)."""

@@ -64,15 +64,17 @@ from legal_platform.workflow import (
     update_workflow_state,
 )
 from legal_platform.files import save_upload
-from legal_platform.extraction import extract_pdf_page_by_page, load_page_extraction
+from legal_platform.extraction import extract_docx_page_by_page, extract_pdf_page_by_page, load_page_extraction
 from legal_platform.case_mapping import build_case_map
 from legal_platform.case_map_storage import persist_case_map
 from legal_platform.case_register import build_case_register, prioritise_pages_for_summary
 from legal_platform.facts import add_fact_candidate
 from legal_platform.chat_orchestrator import assess_next_step, run_legal_analysis
-from legal_platform.agreement_markup import contract_document
+from legal_platform.agreement_markup import contract_document, edit_placements
 from legal_platform.arabic_text import use_central_bank_names
 from legal_platform.agreement_docx import contract_docx
+from legal_platform.agreement_word_export import tracked_original_docx
+from legal_platform.docx_reader import is_docx
 from legal_platform.agreement_pages import page_backgrounds, page_background_png
 from legal_platform.interview_state import persist_interview_state
 from legal_platform.case_summary import generate_case_summary, approve_case_summary
@@ -2801,15 +2803,41 @@ def agreement_review_docx():
     if not review.get("clause_reviews"):
         return jsonify({"error": "Run the legal and commercial review first."}), 404
     data = load_case_data(case_id)
-    contract = contract_document(data["pages"], data["documents"], review["clause_reviews"], stored.get("clause_map"))
     title = first_case_value(data["case"], "case_name", "client_name", default="") or short_case_reference(case_id)
-    payload = contract_docx(contract, title, language)
+    download = f"contract_review_{short_case_reference(case_id)}.docx"
+    documents = _agreement_documents(data)
+    original = _load_page_image_bytes(documents[0].get("folder_path", "")) if len(documents) == 1 else None
+    if original and is_docx(original):
+        # A Word contract: the changes written into the client's own file.
+        rows, edits, placements = edit_placements(data["pages"], data["documents"], review["clause_reviews"],
+                                                  stored.get("clause_map"))
+        payload = tracked_original_docx(original, rows, edits, placements, language)
+        stem = re.sub(r"\.docx$", "", str(documents[0].get("original_filename") or ""), flags=re.I).strip()
+        download = f"{stem or 'contract'}_reviewed.docx"
+    else:
+        # A PDF contract: page by page over its own pages (letterhead, logos, stamps kept).
+        contract = contract_document(data["pages"], data["documents"], review["clause_reviews"], stored.get("clause_map"))
+        layouts = page_backgrounds(case_id, data["documents"], data["pages"])
+        backgrounds = {page_id: {"layout": layout,
+                                 "png": page_background_png(case_id, page_id) if layout.get("available") else None}
+                       for page_id, layout in layouts.items()}
+        payload = contract_docx(contract, title, language, backgrounds)
     return send_file(
         io.BytesIO(payload),
         mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         as_attachment=True,
-        download_name=f"contract_review_{short_case_reference(case_id)}.docx",
+        download_name=download,
     )
+
+
+def _agreement_documents(data) -> list:
+    """The uploaded files whose pages make up the agreement."""
+    pages = data.get("pages")
+    page_rows = pages.fillna("").to_dict("records") if hasattr(pages, "to_dict") else list(pages or [])
+    with_pages = {str(row.get("case_document_id") or "") for row in page_rows}
+    documents = data.get("documents")
+    rows = documents.fillna("").to_dict("records") if hasattr(documents, "to_dict") else list(documents or [])
+    return [row for row in rows if str(row.get("case_document_id") or "") in with_pages]
 
 
 @app.route("/discussion/ask", methods=["POST"])
@@ -2919,15 +2947,21 @@ def agreement_process():
         processed = 0
         llm_call_count = 0
         for name, raw, content_type in payloads:
+            word = is_docx(raw, name)
+            if not word and raw[:4] != b"%PDF":
+                raise ValueError(f"{name}: only PDF and Word (.docx) files can be read. "
+                                 "Save an older Word file (.doc) as .docx first.")
             document_row, pdf_bytes = save_upload(case_id, _MemoryUpload(name, raw, content_type), document_type="agreement")
             def on_page(current, total, page_number, state, _name=name):
                 _set_progress(job_id, stage="extract", current=current, total=total,
                               detail=f"{_name}: page {page_number}/{total} — {state}")
-            pages = extract_pdf_page_by_page(
-                case_id=case_id,
-                case_document_id=document_row["case_document_id"],
-                pdf_bytes=pdf_bytes, zoom=zoom,
+            reader = extract_docx_page_by_page if word else extract_pdf_page_by_page
+            pages = reader(
+                case_id,
+                document_row["case_document_id"],
+                pdf_bytes, zoom=zoom,
                 progress_callback=on_page,
+                document_name=name,
             )
             llm_call_count += len(pages)
             if pages:

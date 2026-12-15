@@ -56,6 +56,46 @@ check("the text area and text size are measured",
 none, scanned = blank_page(data, 2, dpi=72)
 check("a scanned page (no text in the PDF) is not cleared", none is None and scanned["available"] is False)
 
+# --- the reviewed contract as Word, page by page over these backgrounds ---------------------
+import io                                                     # noqa: E402
+import re                                                     # noqa: E402
+import zipfile                                                # noqa: E402
+from legal_platform.agreement_docx import contract_docx       # noqa: E402
+from legal_platform.agreement_markup import contract_document  # noqa: E402
+
+text = "\n".join("The parties agree to the terms of this contract." for _ in range(15))
+pages = [{"page_id": "P1", "case_document_id": "D1", "page_number": 1, "page_text": text},
+         {"page_id": "P2", "case_document_id": "D1", "page_number": 2, "page_text": "Scanned annex text."}]
+reviews = [{"clause_id": "C1", "source_page_ids": ["P1"], "edits": [
+    {"edit_id": "C1-E1", "type": "replace", "original": "terms of this contract",
+     "replacement": "terms and annexes of this contract", "reason_en": "Annexes bind too."}]}]
+contract = contract_document(pages, [{"case_document_id": "D1"}], reviews, {"clauses": []})
+backgrounds = {"P1": {"layout": layout, "png": png}, "P2": {"layout": scanned, "png": None}}
+paged = contract_docx(contract, "Contract", "en", backgrounds)
+with zipfile.ZipFile(io.BytesIO(paged)) as package:
+    names = package.namelist()
+    document = package.read("word/document.xml").decode("utf-8")
+    header = package.read("word/header1.xml").decode("utf-8")
+    rels = package.read("word/_rels/document.xml.rels").decode("utf-8")
+check("each PDF page is its own Word page of the PDF's size",
+      document.count("<w:sectPr>") == 3 and document.count('w:w="11900" w:h="16840"') >= 2)
+check("a digital page has its cleared original behind the text",
+      "word/media/page1.png" in names and 'behindDoc="1"' in header and 'relativeFrom="page"' in header
+      and "header1.xml" in rels)
+header2 = zipfile.ZipFile(io.BytesIO(paged)).read("word/header2.xml").decode("utf-8")
+check("a scanned page gets no background (an empty header, not the previous page's)",
+      "word/media/page2.png" not in names and "<w:drawing>" not in header2 and 'r:id="rIdH2"' in document)
+sizes = [int(x) for x in re.findall(r'<w:sz w:val="(\d+)"/>', document)]
+check("the text is written in a size that fits the page's text area",
+      sizes and 12 <= min(sizes) and max(sizes) <= 28)
+check("the changes stay tracked changes with their reasons",
+      "<w:del " in document and "<w:ins " in document and "annexes" in document)
+flowing = contract_docx(contract, "Contract", "en")
+check("without backgrounds the file is one flowing document, as before",
+      "header1.xml" not in zipfile.ZipFile(io.BytesIO(flowing)).namelist())
+if "--keep" in sys.argv:
+    (ROOT / "test_output_paged.docx").write_bytes(paged)
+
 print()
 if failures:
     print(f"{len(failures)} check(s) failed: {failures}")

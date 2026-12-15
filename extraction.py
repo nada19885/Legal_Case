@@ -36,6 +36,8 @@ from .config import (
     PDF_RENDER_DPI,
 )
 from .pdf_to_images import render_pdf_page
+from .docx_reader import docx_pages
+from .ids import stable_id
 from .page_summary import summary_or_fallback
 from .storage import append_rows
 
@@ -341,3 +343,70 @@ def _count(values) -> dict:
     for value in values:
         out[value] = out.get(value, 0) + 1
     return out
+
+
+# -----------------------------------------------------------------------------
+# Word (.docx) documents
+# -----------------------------------------------------------------------------
+class _DocxPage:
+    """A Word page in the shape the page rows expect (there is no page image)."""
+    def __init__(self, case_document_id: str, number: int):
+        self.page_id = stable_id("PAGE", case_document_id, number)
+        self.page_number = number
+        self.image_path, self.mime_type = "", ""
+        self.width = self.height = 0
+        self.image_sha256 = ""
+
+
+def extract_docx_page_by_page(
+    case_id: str,
+    case_document_id: str,
+    docx_bytes: bytes,
+    progress_callback: Optional[ProgressCallback] = None,
+    document_name: str = "",
+    timings: Optional[dict] = None,
+    **_,
+) -> list[dict]:
+    """A Word contract's pages (docx_reader.docx_pages: Word's own page
+    breaks, else about 3,500 characters a page) stored like a PDF's pages.
+    The text is the file's own, so no model reads it; each page still gets
+    its summary."""
+    started = time.time()
+    texts = [text for text in docx_pages(docx_bytes)]
+    if not any(text.strip() for text in texts):
+        raise ValueError("The Word file has no text.")
+    pages = [_DocxPage(case_document_id, number) for number in range(1, len(texts) + 1)]
+    results = {page.page_number: {"page": page.page_number, "route": "docx", "route_reason": "Word document text",
+                                  "final_text": text, "readings": {"docx_text": text}, "regions": [],
+                                  "uncertain": [], "corrections": [], "errors": [], "text_layer_quality": "clean",
+                                  "vision_calls": 0, "llm_calls": 0, "seconds": 0.0}
+               for page, text in zip(pages, texts)}
+    for page in pages:
+        if progress_callback:
+            progress_callback(page.page_number, len(pages), page.page_number, "docx")
+    print(f"[document extraction] document={document_name} pages={len(pages)} pipeline=docx_text")
+
+    def summarise(page):
+        return page.page_number, summary_or_fallback({"page_id": page.page_id, "page_number": page.page_number,
+                                                      "page_text": results[page.page_number]["final_text"]})
+
+    usable = [page for page in pages if results[page.page_number]["final_text"].strip()]
+    with ThreadPoolExecutor(max_workers=max(1, min(int(PAGE_SUMMARY_MAX_WORKERS), len(usable) or 1))) as pool:
+        summaries = dict(pool.map(summarise, usable))
+
+    rows = []
+    for page in pages:
+        result = results[page.page_number]
+        summary = summaries.get(page.page_number) or {}
+        merged = {**result, **{k: v for k, v in summary.items() if k != "document_type" or v}}
+        rows.append(_build_page_row(case_id, case_document_id, page, merged))
+        try:
+            save_page_extraction(case_id, page.page_id, _record(case_id, case_document_id, document_name, page, result))
+        except Exception as error:
+            print(f"[page extraction record] page={page.page_number} could not be saved: {error!r}")
+    append_rows(CASE_DOCUMENT_PAGES_DATASET, rows)
+    clock = {"pages": len(pages), "seconds": round(time.time() - started, 1), "routes": {"docx": len(pages)}}
+    print("[document timing] document={} {}".format(document_name, " ".join(f"{k}={v}" for k, v in clock.items())))
+    if timings is not None:
+        timings.update(clock)
+    return rows
