@@ -70,10 +70,10 @@ from legal_platform.case_map_storage import persist_case_map
 from legal_platform.case_register import build_case_register, prioritise_pages_for_summary
 from legal_platform.facts import add_fact_candidate
 from legal_platform.chat_orchestrator import assess_next_step, run_legal_analysis
-from legal_platform.agreement_markup import contract_document, edit_placements
+from legal_platform.agreement_markup import DECISIONS, contract_document, edit_placements
 from legal_platform.arabic_text import use_central_bank_names
 from legal_platform.agreement_docx import contract_docx
-from legal_platform.agreement_word_export import tracked_original_docx
+from legal_platform.agreement_word_export import accept_review_changes, tracked_original_docx
 from legal_platform.docx_reader import is_docx
 from legal_platform.agreement_pages import page_backgrounds, page_background_png
 from legal_platform.interview_state import persist_interview_state
@@ -1242,7 +1242,8 @@ def case_endpoint():
             # The contract's extracted text as one document, the proposed
             # wording changes in place (agreement_markup.contract_document).
             contract = contract_document(
-                data["pages"], data["documents"], review.get("clause_reviews") or [], stored.get("clause_map"))
+                data["pages"], data["documents"], review.get("clause_reviews") or [], stored.get("clause_map"),
+                decisions=stored.get("edit_decisions") or {})
             response["agreement_state"]["contract"] = contract
             response["agreement_state"]["has_edits"] = bool(contract.get("edits"))
         return _ok(response)
@@ -2796,36 +2797,76 @@ def agreement_page_background():
     return response
 
 
+EDIT_DECISIONS_LOCK = threading.Lock()
+
+
+@app.route("/agreement/edit_decision", methods=["POST"])
+def agreement_edit_decision():
+    """The attorney accepts or rejects proposed changes (or sets them back to
+    undecided). Body: case_id, decision ("accepted" | "rejected" | "pending"),
+    edits: [{"edit_id", "fingerprint"}] (the fingerprint the contract view
+    received, so a decision never lands on a different change)."""
+    body = request.get_json(force=True)
+    case_id = str(body.get("case_id", ""))
+    decision = str(body.get("decision", ""))
+    edits = [e for e in (body.get("edits") or []) if isinstance(e, dict) and e.get("edit_id")]
+    if decision not in DECISIONS + ("pending",) or not edits:
+        return jsonify({"error": "decision (accepted, rejected or pending) and at least one edit are required"}), 400
+    now = pd.Timestamp.utcnow().isoformat()
+    with EDIT_DECISIONS_LOCK:
+        decisions = dict(load_agreement_states(case_id).get("edit_decisions") or {})
+        for edit in edits:
+            edit_id = str(edit["edit_id"])
+            if decision == "pending":
+                decisions.pop(edit_id, None)
+            else:
+                decisions[edit_id] = {"decision": decision, "fingerprint": str(edit.get("fingerprint") or ""),
+                                      "by": g.user, "at": now}
+        save_agreement_state(case_id, "edit_decisions", decisions, actor=g.user)
+    return _ok({"decisions": decisions})
+
+
 @app.route("/agreement/review_docx")
 def agreement_review_docx():
-    """The reviewed contract as a Word file: the proposed changes as tracked
-    changes (accept / reject in Word), each reason as a comment."""
+    """The reviewed contract as a Word file. version=tracked (default): the
+    accepted and undecided changes as tracked changes (accept / reject in
+    Word), each reason as a comment; rejected changes are left out.
+    version=clean: only the accepted changes, applied to the text."""
     case_id = request.args.get("case_id", "")
     language = "ar" if str(request.args.get("lang", "ar")).lower().startswith("ar") else "en"
+    clean = request.args.get("version", "tracked") == "clean"
+    leave_out = ("rejected", "pending") if clean else ("rejected",)
     stored = load_agreement_states(case_id)
     review = use_central_bank_names(stored.get("review") or {})
     if not review.get("clause_reviews"):
         return jsonify({"error": "Run the legal and commercial review first."}), 404
     data = load_case_data(case_id)
     title = first_case_value(data["case"], "case_name", "client_name", default="") or short_case_reference(case_id)
-    download = f"contract_review_{short_case_reference(case_id)}.docx"
+    decisions = stored.get("edit_decisions") or {}
+    suffix = "_clean" if clean else ""
+    download = f"contract_review_{short_case_reference(case_id)}{suffix}.docx"
     documents = _agreement_documents(data)
     original = _load_page_image_bytes(documents[0].get("folder_path", "")) if len(documents) == 1 else None
     if original and is_docx(original):
         # A Word contract: the changes written into the client's own file.
         rows, edits, placements = edit_placements(data["pages"], data["documents"], review["clause_reviews"],
-                                                  stored.get("clause_map"))
+                                                  stored.get("clause_map"), decisions=decisions, leave_out=leave_out)
         payload = tracked_original_docx(original, rows, edits, placements, language)
+        if clean:
+            payload = accept_review_changes(payload)
         stem = re.sub(r"\.docx$", "", str(documents[0].get("original_filename") or ""), flags=re.I).strip()
-        download = f"{stem or 'contract'}_reviewed.docx"
+        download = f"{stem or 'contract'}_{'clean' if clean else 'reviewed'}.docx"
     else:
         # A PDF contract: page by page over its own pages (letterhead, logos, stamps kept).
-        contract = contract_document(data["pages"], data["documents"], review["clause_reviews"], stored.get("clause_map"))
+        contract = contract_document(data["pages"], data["documents"], review["clause_reviews"], stored.get("clause_map"),
+                                     decisions=decisions, leave_out=leave_out)
         layouts = page_backgrounds(case_id, data["documents"], data["pages"])
         backgrounds = {page_id: {"layout": layout,
                                  "png": page_background_png(case_id, page_id) if layout.get("available") else None}
                        for page_id, layout in layouts.items()}
-        payload = contract_docx(contract, title, language, backgrounds)
+        payload = contract_docx(contract, title, language, backgrounds, clean=clean)
+        if clean:
+            payload = accept_review_changes(payload)
     return send_file(
         io.BytesIO(payload),
         mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",

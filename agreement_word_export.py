@@ -11,6 +11,11 @@ tracked_original_docx(docx_bytes, rows, edits, placements) -> bytes
   pages of this one Word document. Each change's character positions in
   those page texts are mapped back to the paragraphs they came from
   (docx_reader.layout reads the file the same way the upload did).
+
+accept_review_changes(docx_bytes) -> bytes
+  The same file with the review's own tracked changes accepted (deleted
+  words gone, new words kept as ordinary text) and the review's comments
+  removed: the clean copy. Changes and comments by anyone else stay.
 """
 
 from __future__ import annotations
@@ -51,7 +56,8 @@ def _serialize(root, raw: str) -> str:
     declared = {m.group(1) for m in re.finditer(r'xmlns(?::([\w.\-]+))?="', original)}
     extra = [m.group(0) for m in re.finditer(r'xmlns(?::([\w.\-]+))?="[^"]*"', written)
              if m.group(1) not in declared]
-    merged = original[:-1].rstrip() + "".join(" " + item for item in extra) + ">"
+    empty = written.endswith("/>")                # the root has no children left (e.g. every comment removed)
+    merged = original[:-1].rstrip().rstrip("/").rstrip() + "".join(" " + item for item in extra) + ("/>" if empty else ">")
     declaration = re.match(r"\s*(<\?xml[^>]*\?>)", raw)
     return (declaration.group(1) if declaration else _DECLARATION) + merged + out[len(written):]
 
@@ -381,3 +387,48 @@ def _with_comments_rel(rels: str) -> str:
     rel_id = f"rId{max(numbers + [0]) + 1}"
     return rels.replace("</Relationships>",
                         f'<Relationship Id="{rel_id}" Type="{COMMENTS_REL}" Target="comments.xml"/></Relationships>')
+
+
+def accept_review_changes(docx_bytes: bytes) -> bytes:
+    """See the module note."""
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as package:
+        entries = [(info, package.read(info.filename)) for info in package.infolist()]
+    files = {info.filename: data for info, data in entries}
+
+    ours = set()
+    comments_raw = files.get("word/comments.xml")
+    if comments_raw:
+        comments_text = comments_raw.decode("utf-8")
+        register_namespaces(comments_text)
+        comments_root = ET.fromstring(comments_text)
+        for comment in list(comments_root.findall(W + "comment")):
+            if comment.get(W + "author") == AUTHOR:
+                ours.add(comment.get(W + "id"))
+                comments_root.remove(comment)
+        files["word/comments.xml"] = _serialize(comments_root, comments_text).encode("utf-8")
+
+    raw = files["word/document.xml"].decode("utf-8")
+    register_namespaces(raw)
+    root = ET.fromstring(raw)
+    parents = _parents(root)
+    for element in list(root.iter()):
+        if element.get(W + "author") == AUTHOR and element.tag == W + "del":
+            parents[element].remove(element)
+        elif element.get(W + "author") == AUTHOR and element.tag == W + "ins":
+            holder = parents[element]
+            index = list(holder).index(element)
+            holder.remove(element)
+            for offset, child in enumerate(list(element)):
+                holder.insert(index + offset, child)
+                parents[child] = holder
+        elif element.tag in {W + "commentRangeStart", W + "commentRangeEnd"} and element.get(W + "id") in ours:
+            parents[element].remove(element)
+        elif element.tag == W + "r" and any(ref.get(W + "id") in ours for ref in element.findall(W + "commentReference")):
+            parents[element].remove(element)
+    files["word/document.xml"] = _serialize(root, raw).encode("utf-8")
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
+        for info, _ in entries:
+            package.writestr(info.filename, files[info.filename])
+    return out.getvalue()

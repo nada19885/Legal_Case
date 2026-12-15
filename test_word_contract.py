@@ -25,7 +25,8 @@ if "legal_platform" not in sys.modules:
 
 from legal_platform import docx_reader                                   # noqa: E402
 from legal_platform.agreement_markup import edit_placements             # noqa: E402
-from legal_platform.agreement_word_export import tracked_original_docx  # noqa: E402
+from legal_platform.agreement_word_export import accept_review_changes, tracked_original_docx  # noqa: E402
+from legal_platform.agreement_markup import edit_fingerprint  # noqa: E402
 
 failures = []
 
@@ -187,6 +188,44 @@ check("accepting all changes gives the reviewed wording",
       and "نزاع. ويسبق ذلك التفاوض الودي لمدة ثلاثين يوماً." in accepted)
 original_text = text_of(DOCUMENT.split("\n", 1)[1], True)
 check("rejecting all changes gives back the original wording exactly", rejected == original_text)
+
+# --- the attorney's decisions -------------------------------------------------------------------
+by_id = {e["edit_id"]: e for r in reviews for e in r["edits"]}
+decisions = {"C1-E1": {"decision": "accepted", "fingerprint": edit_fingerprint(by_id["C1-E1"])},
+             "C2-E1": {"decision": "rejected", "fingerprint": edit_fingerprint(by_id["C2-E1"])},
+             # a decision made on a different wording of C3-E1 (the review was run again): ignored
+             "C3-E1": {"decision": "rejected", "fingerprint": "0000000000000000"}}
+_, decided, _ = edit_placements(rows, [{"case_document_id": "DOC1"}], reviews, {"clauses": []}, decisions=decisions)
+check("each edit carries its decision",
+      [decided[e]["decision"] for e in ("C1-E1", "C2-E1", "C3-E1", "C4-E1")] == ["accepted", "rejected", "pending", "pending"])
+
+tracked_rows, tracked_edits, tracked_places = edit_placements(
+    rows, [{"case_document_id": "DOC1"}], reviews, {"clauses": []}, decisions=decisions, leave_out=("rejected",))
+tracked = tracked_original_docx(DATA, tracked_rows, tracked_edits, tracked_places, "ar")
+with zipfile.ZipFile(io.BytesIO(tracked)) as package:
+    tracked_xml = package.read("word/document.xml").decode("utf-8")
+check("the tracked file leaves the rejected change out (its words stay as they were)",
+      "C2-E1" not in tracked_edits and text_of(tracked_xml, True).count("دون إشعار مسبق") == 1
+      and tracked_xml.count("<w:ins ") == 3)
+
+clean_rows, clean_edits, clean_places = edit_placements(
+    rows, [{"case_document_id": "DOC1"}], reviews, {"clauses": []}, decisions=decisions, leave_out=("rejected", "pending"))
+clean = accept_review_changes(tracked_original_docx(DATA, clean_rows, clean_edits, clean_places, "ar"))
+with zipfile.ZipFile(io.BytesIO(clean)) as package:
+    clean_xml = package.read("word/document.xml").decode("utf-8")
+    clean_names = package.namelist()
+    clean_comments = package.read("word/comments.xml").decode("utf-8") if "word/comments.xml" in clean_names else ""
+clean_text = text_of(clean_xml, True)
+check("the clean copy has the accepted change applied, untracked",
+      "الرسوم خلال ستين يوماً من تاريخ الفاتورة." in clean_text
+      and "<w:ins " not in clean_xml and "<w:del " not in clean_xml)
+check("the clean copy keeps the undecided and rejected wording as it was",
+      "دون إشعار مسبق" in clean_text and "5,000 ريال" in clean_text and "ويسبق ذلك" not in clean_text)
+check("the clean copy has none of the review's comments",
+      "commentReference" not in clean_xml and "BSF contract review" not in clean_comments)
+check("the clean copy keeps the file's formatting", 'w:cs="Traditional Arabic"' in clean_xml and ROOT_TAG in clean_xml)
+if "--keep" in sys.argv:
+    (ROOT / "test_output_contract_clean.docx").write_bytes(clean)
 
 out_path = ROOT / "test_output_contract_review.docx"
 if "--keep" in sys.argv:

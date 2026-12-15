@@ -31,6 +31,7 @@ MIN_SIZE, MAX_SIZE = 6.0, 14.0
 
 TEXT = {
     "ar": {"note": "التعديلات المقترحة ظاهرة كتعديلات متعقّبة: راجع كل تعديل واختر قبول أو رفض. سبب كل تعديل في التعليق المرفق به.",
+           "note_clean": "نسخة نظيفة: التعديلات المقبولة مطبّقة على النص، والتعديلات المرفوضة أو التي لم يُبت فيها غير مضمّنة.",
            "other": "تعديلات مقترحة أخرى", "other_note": "لم يُعثر على هذه العبارات حرفياً في النص المستخرج، لذا لم تُوضع في موضعها.",
            "advice": "توصيات المراجعة (ليست صياغة للعقد)",
            "clause": "البند", "delete": "حذف", "add": "إضافة", "title": "مراجعة العقد"},
@@ -39,6 +40,8 @@ TEXT = {
            "other": "Other proposed changes", "other_note": "These words were not found exactly in the extracted text, "
                                                             "so they are not placed in it.",
            "advice": "Advice from the review (not contract wording)",
+           "note_clean": "Clean copy: the accepted changes are applied to the text; rejected and undecided changes "
+                         "are not included.",
            "clause": "Clause", "delete": "delete", "add": "add", "title": "Contract review"},
 }
 
@@ -62,12 +65,22 @@ class _Writer:
         self.revision = 0
         self.comments = []
         self.size = None            # points, while writing a page over its background
+        self.fonts = None           # (latin font, arabic font) of the PDF page being written
+        self.color = None           # the page's usual text colour (hex), when not black
+        self.bold_headings = True
+        self.clean = False          # the clean copy: no struck-through old wording
 
     # -- runs -------------------------------------------------------------
     def _rpr(self, text: str, extra: str = "") -> str:
         rtl = "<w:rtl/>" if _ARABIC.search(text) else ""
         size = f'<w:sz w:val="{round(self.size * 2)}"/><w:szCs w:val="{round(self.size * 2)}"/>' if self.size else ""
-        return f"<w:rPr>{extra}{size}{rtl}</w:rPr>" if (extra or rtl or size) else ""
+        fonts = ""
+        if self.fonts:
+            latin, arabic = self.fonts
+            latin, arabic = (escape(name, {'"': "&quot;"}) for name in (latin or arabic, arabic or latin))
+            fonts = f'<w:rFonts w:ascii="{latin}" w:hAnsi="{latin}" w:eastAsia="{latin}" w:cs="{arabic}"/>'
+        color = f'<w:color w:val="{self.color}"/>' if self.color and "<w:color" not in extra else ""
+        return f"<w:rPr>{fonts}{extra}{color}{size}{rtl}</w:rPr>" if (fonts or extra or rtl or size or color) else ""
 
     def run(self, text: str, extra: str = "") -> str:
         text = _clean(text)
@@ -91,6 +104,9 @@ class _Writer:
         return (f'<w:ins w:id="{self.revision}" w:author="{AUTHOR}" w:date="{self.date}"><w:r>{self._rpr(text, extra)}'
                 f'<w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:ins>')
 
+    def note(self) -> str:
+        return self.words["note_clean" if self.clean else "note"]
+
     def reason(self, edit: dict) -> str:
         first, second = ("reason_ar", "reason_en") if self.language == "ar" else ("reason_en", "reason_ar")
         return str(edit.get(first) or edit.get(second) or "").strip()
@@ -112,13 +128,13 @@ class _Writer:
                 piece = self.deleted(item.get("text", ""), extra)
                 if item.get("last"):
                     new = edit.get("replacement") if edit.get("type") != "delete" else ""
-                    piece += self.inserted(" " + new if new else "", extra)
+                    piece += self.inserted(new or "", extra)    # in the deleted words' place (their space stays)
                     piece = self.commented(piece, edit)
                 out.append(piece)
             elif item.get("kind") == "insert":
                 # a change whose words were not found in the text: its old wording shown struck through
                 detached = self.run(" " + str(edit.get("original") or ""), f'<w:strike/><w:color w:val="{RED}"/>') \
-                    if edit.get("detached") and edit.get("original") else ""
+                    if edit.get("detached") and edit.get("original") and not self.clean else ""
                 new = self.inserted(" " + str(edit.get("replacement") or ""), extra) if edit.get("type") != "delete" else ""
                 out.append(self.commented(detached + new, edit))
             else:
@@ -142,7 +158,8 @@ class _Writer:
             return ""
         if kind == "heading":
             style = {1: "Heading1", 2: "Heading2"}.get(int(block.get("level") or 2), "Heading3")
-            return self.paragraph(self.runs(block["runs"], "<w:b/>" if self.size else ""), plain, style)
+            bold = "<w:b/><w:bCs/>" if self.size and self.bold_headings else ""
+            return self.paragraph(self.runs(block["runs"], bold), plain, style)
         if kind == "item":
             return self.paragraph(self.run("• ") + self.runs(block["runs"]), plain)
         if kind == "table":
@@ -206,7 +223,7 @@ class _Writer:
     def document(self, title: str) -> str:
         words = self.words
         body = [self.paragraph(self.run(title or words["title"]), title or words["title"], "Title"),
-                self.paragraph(self.run(words["note"], f'<w:i/><w:color w:val="{GREY}"/>'), words["note"])]
+                self.paragraph(self.run(self.note(), f'<w:i/><w:color w:val="{GREY}"/>'), self.note())]
         body += [self.block(b) for b in self.contract.get("blocks") or []]
         body.append(self.other_changes())
         bidi = "<w:bidi/>" if self.language == "ar" else ""
@@ -240,6 +257,10 @@ class _Writer:
                 left, top, right, bottom = (float(x) for x in layout["text_box"])
                 margins = [top * height_pt, (1 - right) * width_pt, max(0.0, (1 - bottom) * height_pt), left * width_pt]
                 base = float(layout.get("font") or 0.018) * width_pt
+                self.fonts = (layout.get("font_name") or "", layout.get("font_name_ar") or "") \
+                    if (layout.get("font_name") or layout.get("font_name_ar")) else None
+                self.color = layout.get("color") or None
+                self.bold_headings = layout.get("bold_headings", True)
             else:
                 png = None
                 margins = [56.7, 56.7, 56.7, 56.7]
@@ -250,12 +271,12 @@ class _Writer:
             self.size = _fit(self._lengths(blocks), area_w, area_h, base)
             self.table_width = int(area_w * 20)
             content = "".join(self.block(b) for b in blocks)
-            self.size = None
+            self.size, self.fonts, self.color, self.bold_headings = None, None, None, True
             headers.append((_header_xml(len(headers) + 1, width_pt, height_pt) if png else _EMPTY_HEADER, png))
             sections.append(_section(f"rIdH{len(headers)}", width_pt, height_pt, margins, self.language))
             body.append(content)
         # the advice and the note on a last, ordinary page
-        tail = [self.paragraph(self.run(self.words["note"], f'<w:i/><w:color w:val="{GREY}"/>'), self.words["note"])]
+        tail = [self.paragraph(self.run(self.note(), f'<w:i/><w:color w:val="{GREY}"/>'), self.note())]
         tail.append(self.other_changes())
         headers.append((_EMPTY_HEADER, None))
         sections.append(_section(f"rIdH{len(headers)}", 595.3, 841.9, [56.7] * 4, self.language))
@@ -415,12 +436,14 @@ def _core(title: str, date: str) -> str:
             f'<dcterms:created xsi:type="dcterms:W3CDTF">{date}</dcterms:created></cp:coreProperties>')
 
 
-def contract_docx(contract: dict, title: str = "", language: str = "ar", backgrounds: dict | None = None) -> bytes:
+def contract_docx(contract: dict, title: str = "", language: str = "ar", backgrounds: dict | None = None,
+                  clean: bool = False) -> bytes:
     """The Word file of the reviewed contract (see the module note).
     backgrounds: page_id -> {"layout", "png"} (agreement_pages); when any
     page has one, the file follows the PDF page by page over the original
     pages, otherwise it is one flowing document."""
     writer = _Writer(contract or {}, "ar" if str(language).lower().startswith("ar") else "en")
+    writer.clean = clean
     backgrounds = backgrounds or {}
     paged = any((b or {}).get("png") and ((b or {}).get("layout") or {}).get("available") for b in backgrounds.values())
     headers: list = []

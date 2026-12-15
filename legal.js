@@ -313,8 +313,15 @@ const I18N = {
     "contract_changes_caption": "{count} change(s) in the text. Hover over a change to see why.",
     "contract_legend_old": "wording to change or remove",
     "contract_legend_new": "proposed wording",
-    "download_contract_docx": "Download Word (.docx)",
-    "contract_docx_note": "In Word the changes are tracked changes: accept or reject each one; the reason is in its comment.",
+    "download_contract_docx": "Word with tracked changes (.docx)",
+    "download_contract_clean": "Word, clean copy (.docx)",
+    "contract_docx_note": "Tracked: the accepted and undecided changes as Word tracked changes, each reason in a comment; rejected changes are left out. Clean copy: only the accepted changes, applied to the text.",
+    "contract_accept": "Accept this change",
+    "contract_reject": "Reject this change",
+    "contract_undo": "Undo: back to undecided",
+    "contract_accept_all": "Accept all remaining",
+    "contract_reject_all": "Reject all remaining",
+    "contract_decisions": "{accepted} accepted · {rejected} rejected · {pending} to decide",
     "contract_page": "Page {page}",
     "contract_other_changes": "Other proposed changes",
     "contract_advice": "Advice from the review (not contract wording)",
@@ -785,8 +792,15 @@ const I18N = {
     "contract_changes_caption": "{count} تعديل في النص. مرّر المؤشر على التعديل لمعرفة سببه.",
     "contract_legend_old": "صياغة يجب تعديلها أو حذفها",
     "contract_legend_new": "الصياغة المقترحة",
-    "download_contract_docx": "تنزيل ملف Word (.docx)",
-    "contract_docx_note": "في ملف Word تظهر التعديلات كتعديلات متعقّبة: اقبل أو ارفض كل تعديل، وسببه في التعليق المرفق.",
+    "download_contract_docx": "Word بالتعديلات المتعقّبة (.docx)",
+    "download_contract_clean": "Word نسخة نظيفة (.docx)",
+    "contract_docx_note": "المتعقّبة: التعديلات المقبولة والتي لم يُبت فيها تظهر كتعديلات متعقّبة في Word وسبب كل منها في تعليق، وتُستبعد التعديلات المرفوضة. النسخة النظيفة: التعديلات المقبولة فقط مطبّقة على النص.",
+    "contract_accept": "قبول هذا التعديل",
+    "contract_reject": "رفض هذا التعديل",
+    "contract_undo": "تراجع: إعادة إلى غير محسوم",
+    "contract_accept_all": "قبول كل المتبقي",
+    "contract_reject_all": "رفض كل المتبقي",
+    "contract_decisions": "{accepted} مقبول · {rejected} مرفوض · {pending} بانتظار القرار",
     "contract_page": "صفحة {page}",
     "contract_other_changes": "تعديلات مقترحة أخرى",
     "contract_advice": "توصيات المراجعة (ليست صياغة للعقد)",
@@ -4240,19 +4254,50 @@ function contractDocumentMarkup(state) {
   const contract = state.contract;
   if (!contract || !(contract.blocks || []).length) return "";
   const edits = contract.edits || {};
-  const change = (edit, inner) => `<span class="bsf-ct-change" title="${esc(editReason(edit))}">${inner}</span>`;
-  const proposed = (edit) => edit.type === "delete" ? ""
-    : `<ins class="bsf-ct-new">${esc(edit.replacement || "")}</ins>`;
+  // Each change is accepted, rejected or still to decide (pending):
+  //   pending  - the wording to change in red, struck through, the proposal in green, ✓ / ✕ buttons;
+  //   accepted - the contract as it will read: the proposal in green (a deletion: the old words faded);
+  //   rejected - the original wording kept, the proposal faded and struck through.
+  // A decided change has a ↺ button to set it back to undecided.
+  const decision = (edit) => edit.decision || "pending";
+  const decideButtons = (edit) => {
+    const data = `data-action="edit-decision" data-edit-id="${esc(edit.edit_id || "")}" data-fingerprint="${esc(edit.fingerprint || "")}"`;
+    if (decision(edit) === "pending") {
+      return `<span class="bsf-ct-decide"><button type="button" class="bsf-ct-btn is-accept" ${data} data-decision="accepted"
+          title="${esc(t("contract_accept"))}" aria-label="${esc(t("contract_accept"))}">\u2713</button><button type="button"
+          class="bsf-ct-btn is-reject" ${data} data-decision="rejected" title="${esc(t("contract_reject"))}"
+          aria-label="${esc(t("contract_reject"))}">\u2715</button></span>`;
+    }
+    return `<span class="bsf-ct-decide"><button type="button" class="bsf-ct-btn is-undo" ${data} data-decision="pending"
+        title="${esc(t("contract_undo"))}" aria-label="${esc(t("contract_undo"))}">\u21BA</button></span>`;
+  };
+  const change = (edit, inner, withButtons) =>
+    `<span class="bsf-ct-change is-${decision(edit)}" title="${esc(editReason(edit))}">${inner}${withButtons ? decideButtons(edit) : ""}</span>`;
+  const proposed = (edit) => {
+    if (edit.type === "delete") return "";
+    const text = esc(edit.replacement || "");
+    if (decision(edit) === "rejected") return `<span class="bsf-ct-dropped">${text}</span>`;
+    return `<ins class="bsf-ct-new${decision(edit) === "accepted" ? " is-accepted" : ""}">${text}</ins>`;
+  };
+  const oldWords = (edit, text) => {
+    const state = decision(edit);
+    if (state === "rejected") return esc(text);
+    if (state === "accepted") return edit.type === "delete" ? `<span class="bsf-ct-dropped">${esc(text)}</span>` : "";
+    return `<del class="bsf-ct-old">${esc(text)}</del>`;
+  };
   const run = (item) => {
     const edit = edits[item.edit_id];
     if (item.kind === "text" || !edit) return esc(item.text || "");
     if (item.kind === "insert") {
       // A change whose words were not found in the text is shown at the end of its clause.
-      const old = edit.detached && edit.original ? `<del class="bsf-ct-old">${esc(edit.original)}</del> ` : "";
-      return " " + change(edit, old + proposed(edit));
+      const old = edit.detached && edit.original && decision(edit) === "pending"
+        ? `<del class="bsf-ct-old">${esc(edit.original)}</del> ` : "";
+      return " " + change(edit, old + proposed(edit), true);
     }
-    const old = `<del class="bsf-ct-old">${esc(item.text || "")}</del>`;
-    return change(edit, item.last && edit.type !== "delete" ? `${old} ${proposed(edit)}` : old);
+    const old = oldWords(edit, item.text || "");
+    if (!item.last) return change(edit, old, false);
+    const joined = edit.type !== "delete" ? [old, proposed(edit)].filter(Boolean).join(" ") : old;
+    return change(edit, joined, true);
   };
   const runs = (list) => (list || []).map(run).join("");
   const table = (block) => `
@@ -4298,6 +4343,9 @@ function contractDocumentMarkup(state) {
   const unplacedAll = (contract.unplaced || []).map((id) => edits[id]).filter(Boolean);
   const advice = unplacedAll.filter((edit) => edit.type === "advice");
   const clauseLabel = (edit) => [t("clause"), edit.clause_number || edit.clause_id || ""].join(" ").trim();
+  const decidable = Object.values(edits).filter((edit) => edit.type !== "advice" && !(contract.unplaced || []).includes(edit.edit_id));
+  const count = (state) => decidable.filter((edit) => decision(edit) === state).length;
+  const pendingCount = count("pending");
   return `
     <div class="bsf-ct-bar">
       <div>
@@ -4305,9 +4353,19 @@ function contractDocumentMarkup(state) {
         <p class="bsf-caption">${esc(t("contract_changes_caption", { count: contract.changes || 0 }))}
           <span class="bsf-ct-legend"><del class="bsf-ct-old">${esc(t("contract_legend_old"))}</del>
           <ins class="bsf-ct-new">${esc(t("contract_legend_new"))}</ins></span></p>
+        ${decidable.length ? `
+          <div class="bsf-ct-decisions">
+            <span class="bsf-caption">${esc(t("contract_decisions", { accepted: count("accepted"), rejected: count("rejected"), pending: pendingCount }))}</span>
+            <button type="button" class="bsf-btn bsf-btn-sm" data-action="edit-decision-all" data-decision="accepted"
+                    ${pendingCount ? "" : "disabled"}>\u2713 ${esc(t("contract_accept_all"))}</button>
+            <button type="button" class="bsf-btn bsf-btn-sm" data-action="edit-decision-all" data-decision="rejected"
+                    ${pendingCount ? "" : "disabled"}>\u2715 ${esc(t("contract_reject_all"))}</button>
+          </div>` : ""}
       </div>
       <div class="bsf-ct-actions">
-        <button type="button" class="bsf-btn bsf-btn-primary" data-action="download-contract-docx">${esc(t("download_contract_docx"))}</button>
+        <button type="button" class="bsf-btn bsf-btn-primary" data-action="download-contract-docx" data-version="tracked">${esc(t("download_contract_docx"))}</button>
+        <button type="button" class="bsf-btn" data-action="download-contract-docx" data-version="clean"
+                ${count("accepted") ? "" : "disabled"}>${esc(t("download_contract_clean"))}</button>
         <div class="bsf-caption">${esc(t("contract_docx_note"))}</div>
       </div>
     </div>
@@ -4320,6 +4378,35 @@ function contractDocumentMarkup(state) {
         <ul class="bsf-mk-list">${advice.map((edit) => `
           <li><strong>${esc(clauseLabel(edit))}</strong> ${editMarkup(edit)}</li>`).join("")}</ul>
       </div>` : ""}`;
+}
+
+/* Accept / reject proposed changes: shown at once, saved in the background
+   (the saved decision is what the Word downloads follow). */
+async function decideContractEdits(list, decision) {
+  const state = (S.snapshot || {}).agreement_state || {};
+  const edits = (state.contract || {}).edits || {};
+  const chosen = list.filter((item) => edits[item.edit_id]);
+  if (!chosen.length) return;
+  const before = chosen.map((item) => [item.edit_id, edits[item.edit_id].decision]);
+  const redraw = () => {
+    const details = document.querySelector(".bsf-review-details");
+    const open = details && details.open;
+    renderAgreementReviewTab(state);
+    const again = document.querySelector(".bsf-review-details");
+    if (again && open) again.open = true;
+  };
+  chosen.forEach((item) => { edits[item.edit_id].decision = decision; });
+  redraw();
+  try {
+    await apiPost("/agreement/edit_decision", {
+      case_id: S.caseId, decision,
+      edits: chosen.map((item) => ({ edit_id: item.edit_id, fingerprint: edits[item.edit_id].fingerprint || item.fingerprint || "" })),
+    });
+  } catch (error) {
+    before.forEach(([id, previous]) => { edits[id].decision = previous; });
+    redraw();
+    fail(error);
+  }
 }
 
 /* The cleared pages (agreement_pages.py): page_id -> {available, width,
@@ -4350,11 +4437,16 @@ function sheetMarkup(pageId, inner, background) {
   // Padding in % is a share of the sheet's width, so the top is scaled by the page's height / width.
   // The text may use the page down to its original text's bottom, or 88% of the page (the footer stays clear).
   const bottom = Math.max((background.text_box || [])[3] || 0, 0.88);
+  // The PDF page's own font and colour (names read from the PDF; quotes and markup removed).
+  const fontName = (name) => String(name || "").replace(/["'<>;{}\\]/g, "").trim();
+  const families = [fontName(background.font_name_ar), fontName(background.font_name)].filter(Boolean);
+  const fontStyle = families.length ? `font-family: ${families.map((name) => `'${name}'`).join(", ")}, var(--font-arabic);` : "";
+  const colorStyle = /^[0-9A-Fa-f]{6}$/.test(background.color || "") ? `color: #${background.color};` : "";
   return `
     <article class="bsf-ct-sheet" data-ratio="${ratio}" data-bottom="${bottom}"
              style="aspect-ratio: ${background.width} / ${background.height}; background-image: url('${url}');">
       <div class="bsf-ct-sheet-text" style="padding: ${(top * ratio * 100).toFixed(2)}% ${((1 - right) * 100).toFixed(2)}% 3% ${(left * 100).toFixed(2)}%;
-           --page-font: ${background.font || 0.0185};">${inner}</div>
+           --page-font: ${background.font || 0.0185}; ${fontStyle} ${colorStyle}">${inner}</div>
     </article>`;
 }
 
@@ -4566,11 +4658,21 @@ const ACTIONS = {
     } catch (error) { fail(error); }
   },
 
-  "download-contract-docx": () => {
+  "download-contract-docx": (el) => {
     const url = backendUrl("/agreement/review_docx") + "?" + new URLSearchParams({
-      case_id: S.caseId, lang: isRTL() ? "ar" : "en",
+      case_id: S.caseId, lang: isRTL() ? "ar" : "en", version: el.dataset.version || "tracked",
     }).toString();
     window.open(url, "_blank");
+  },
+
+  "edit-decision": (el) => decideContractEdits(
+    [{ edit_id: el.dataset.editId, fingerprint: el.dataset.fingerprint }], el.dataset.decision),
+
+  "edit-decision-all": (el) => {
+    const contract = ((S.snapshot || {}).agreement_state || {}).contract || {};
+    const pending = Object.values(contract.edits || {}).filter((edit) => edit.type !== "advice"
+      && !(contract.unplaced || []).includes(edit.edit_id) && (edit.decision || "pending") === "pending");
+    if (pending.length) decideContractEdits(pending, el.dataset.decision);
   },
 
   "download": (el) => {

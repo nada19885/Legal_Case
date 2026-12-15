@@ -38,7 +38,8 @@ logo = np.full((70, 220, 3), (40, 110, 60), np.uint8)
 page.insert_image(fitz.Rect(380, 25, 560, 82), stream=cv2.imencode(".png", logo)[1].tobytes())
 page.draw_line((40, 95), (555, 95), color=(0.55, 0.45, 0.15), width=2)
 for line in range(15):
-    page.insert_text((60, 140 + line * 26), "The parties agree to the terms of this contract.", fontsize=11)
+    page.insert_text((60, 140 + line * 26), "The parties agree to the terms of this contract.", fontsize=11,
+                     fontname="tiro", color=(0.1, 0.1, 0.5))
 scan = document.new_page(width=595, height=842)
 scan.insert_image(scan.rect, stream=cv2.imencode(".png", np.full((842, 595, 3), 250, np.uint8))[1].tobytes())
 data = document.tobytes()
@@ -53,6 +54,8 @@ check("its lines are kept", (image[93:98, 100:500] < 200).any())
 check("the text area and text size are measured",
       0.05 < layout["text_box"][0] < 0.15 and abs(layout["text_box"][2] - (1 - layout["text_box"][0])) < 0.001
       and 0.14 < layout["text_box"][1] < 0.17 and 0.015 < layout["font"] < 0.022)
+check("the page's font and colour are read", layout.get("font_name") == "Times New Roman"
+      and layout.get("color") == "1A1A80" and layout.get("version", 1) >= 2)
 none, scanned = blank_page(data, 2, dpi=72)
 check("a scanned page (no text in the PDF) is not cleared", none is None and scanned["available"] is False)
 
@@ -90,6 +93,27 @@ check("the text is written in a size that fits the page's text area",
       sizes and 12 <= min(sizes) and max(sizes) <= 28)
 check("the changes stay tracked changes with their reasons",
       "<w:del " in document and "<w:ins " in document and "annexes" in document)
+check("the text is written in the PDF page's font and colour",
+      'w:ascii="Times New Roman"' in document and '<w:color w:val="1A1A80"/>' in document)
+
+from legal_platform.agreement_markup import edit_fingerprint            # noqa: E402
+from legal_platform.agreement_word_export import accept_review_changes  # noqa: E402
+accepted = {"C1-E1": {"decision": "accepted", "fingerprint": edit_fingerprint(reviews[0]["edits"][0])}}
+rejected = {"C1-E1": {"decision": "rejected", "fingerprint": edit_fingerprint(reviews[0]["edits"][0])}}
+clean_contract = contract_document(pages, [{"case_document_id": "D1"}], reviews, {"clauses": []},
+                                   decisions=accepted, leave_out=("rejected", "pending"))
+clean = accept_review_changes(contract_docx(clean_contract, "Contract", "en", backgrounds, clean=True))
+clean_doc = zipfile.ZipFile(io.BytesIO(clean)).read("word/document.xml").decode("utf-8")
+check("the clean copy applies the accepted change without tracking or comments",
+      "terms and annexes of this contract" in re.sub(r"<[^>]+>", "", clean_doc).replace("  ", " ")
+      and "<w:ins " not in clean_doc and "<w:del " not in clean_doc and "commentReference" not in clean_doc
+      and "Clean copy" in clean_doc)
+without = contract_document(pages, [{"case_document_id": "D1"}], reviews, {"clauses": []},
+                            decisions=rejected, leave_out=("rejected",))
+check("a rejected change is left out of the tracked file", not without["edits"] and without["changes"] == 0)
+if "--keep" in sys.argv:
+    (ROOT / "test_output_paged_clean.docx").write_bytes(clean)
+
 flowing = contract_docx(contract, "Contract", "en")
 check("without backgrounds the file is one flowing document, as before",
       "header1.xml" not in zipfile.ZipFile(io.BytesIO(flowing)).namelist())

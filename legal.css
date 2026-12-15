@@ -913,3 +913,19 @@ button.step-card:hover { border-color: var(--bsf-green); }
 }
 .poa-subs { display: flex; flex-wrap: wrap; gap: .25rem .9rem; align-items: center; margin: .35rem 0; padding-inline-start: .75rem; border-inline-start: 2px solid var(--bsf-border, #ddd); }
 .poa-subs > .bsf-caption { flex-basis: 100%; }
+
+/* Contract review: accept / reject each proposed change. */
+.bsf-ct-decisions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; margin-top: .3rem; }
+.bsf-ct-actions .bsf-btn { width: 100%; }
+.bsf-ct-decide { display: inline-flex; gap: 2px; margin-inline-start: .2em; vertical-align: middle; white-space: nowrap; }
+.bsf-ct-btn { font: 600 .72rem/1 var(--font-sans); width: 1.45rem; height: 1.45rem; padding: 0; border-radius: 50%;
+  border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-soft); cursor: pointer; }
+.bsf-ct-btn.is-accept { border-color: var(--ok-line); color: var(--ok); }
+.bsf-ct-btn.is-accept:hover { background: var(--ok); border-color: var(--ok); color: var(--on-brand); }
+.bsf-ct-btn.is-reject { border-color: var(--flag-line); color: var(--flag); }
+.bsf-ct-btn.is-reject:hover { background: var(--flag); border-color: var(--flag); color: var(--on-brand); }
+.bsf-ct-btn.is-undo:hover { border-color: var(--primary); color: var(--primary); }
+.bsf-ct-new.is-accepted { background: transparent; border-bottom: 2px solid var(--ok-line); border-radius: 0; }
+.bsf-ct-dropped { color: var(--ink-faint); text-decoration: line-through; opacity: .7; }
+.bsf-ct-change.is-accepted .bsf-ct-btn, .bsf-ct-change.is-rejected .bsf-ct-btn { opacity: .55; }
+.bsf-ct-change.is-accepted:hover .bsf-ct-btn, .bsf-ct-change.is-rejected:hover .bsf-ct-btn { opacity: 1; }
