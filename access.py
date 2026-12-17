@@ -39,13 +39,18 @@ DETAIL_FIELDS = ("case_number", "client_name", "opposing_party", "case_type", "d
 
 
 class Store:
-    """Where the ownership files live (a Dataiku managed folder by default;
-    tests pass a dict-backed store)."""
+    """Where the ownership files live: a Dataiku managed folder, the case
+    documents folder unless another folder id is given (the POA module keeps
+    its records in its own folder: Store(POA_DOCUMENT_FOLDER_ID)). Tests pass
+    a dict-backed store."""
+
+    def __init__(self, folder_id: str = ""):
+        self.folder_id = folder_id or CASE_DOCUMENT_FOLDER_ID
 
     def read(self, path: str) -> Optional[dict]:
         import dataiku
         try:
-            with dataiku.Folder(CASE_DOCUMENT_FOLDER_ID).get_download_stream(path) as stream:
+            with dataiku.Folder(self.folder_id).get_download_stream(path) as stream:
                 value = json.loads(stream.read().decode("utf-8"))
             return value if isinstance(value, dict) else None
         except Exception:
@@ -53,7 +58,7 @@ class Store:
 
     def write(self, path: str, value: dict) -> None:
         import dataiku
-        dataiku.Folder(CASE_DOCUMENT_FOLDER_ID).upload_data(path, json.dumps(value, ensure_ascii=False).encode("utf-8"))
+        dataiku.Folder(self.folder_id).upload_data(path, json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
 STORE = Store()
