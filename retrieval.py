@@ -222,9 +222,13 @@ def search_knowledge_bank(
     search_type: str = "SIMILARITY",
     similarity_threshold: float | None = None,
     filter_expression: Any = None,
+    kb_id: str | None = None,
 ) -> list[dict]:
     """
     Search the Dataiku Knowledge Bank using the supported DSS search API.
+
+    kb_id picks the Knowledge Bank: the legal library (LEGAL_KB_ID) when
+    omitted, as for cases A and B; POA verification passes POA_SAMA_KB_ID.
 
     DSS 14.7.1 expects:
       - uppercase search_type values;
@@ -267,9 +271,11 @@ def search_knowledge_bank(
     client = dataiku.api_client()
     project = client.get_default_project()
 
+    resolved_kb_id = kb_id or LEGAL_KB_ID
+
     knowledge_bank = (
         project.get_knowledge_bank(
-            LEGAL_KB_ID
+            resolved_kb_id
         )
     )
 
@@ -305,7 +311,7 @@ def search_knowledge_bank(
 
     print(
         "[legal retrieval] "
-        f"kb_id={LEGAL_KB_ID} "
+        f"kb_id={resolved_kb_id} "
         f"search_type={resolved_search_type} "
         f"max_documents={limit} "
         f"query={query!r}"

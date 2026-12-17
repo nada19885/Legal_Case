@@ -190,5 +190,44 @@ FINANCIAL_PAGE_MAX_WORKERS = 4
 FINANCIAL_REQUEST_MAX_ATTEMPTS = 3
 FINANCIAL_RETRY_DELAY_SECONDS = 2.0
 
+# =============================================================================
+# 9. POA AUTHORITY VERIFICATION (use case C)
+# =============================================================================
+# Storage: kept apart from case data.
+POA_DOCUMENT_FOLDER_ID = "POA_DOCUMENTS"            # managed folder (id 0WgDksx1)
+POA_VERIFICATIONS_DATASET = "poa_verifications"
+POA_DOCUMENTS_DATASET = "poa_documents"
+POA_DOCUMENT_PAGES_DATASET = "poa_document_pages"
+POA_CHECKS_DATASET = "poa_checks"
+POA_MESSAGES_DATASET = "poa_messages"
+POA_OPTION_CATALOGUE_DATASET = "poa_option_catalogue"
 
+# SAMA Bank Accounts Rules (May 2024): the only source a verdict may cite.
+SAMA_DOCUMENT_ID = "SAMA_BANK_ACCOUNTS_RULES_2024"
+SAMA_CHUNKS_DATASET = "sama_chunks"
+POA_SAMA_KB_ID = "tQuGBzjx"                          # sama_chunks_embedded
 
+# Retrieval per requested action
+POA_RETRIEVAL_QUERIES_PER_ACTION = 3                 # action text, Najiz wording, employee's own words
+POA_RETRIEVAL_TOP_K = 6                              # hits kept per query
+POA_RETRIEVAL_EXPAND_SECTION = True                  # add the other chunks of the same SAMA section
+POA_RETRIEVAL_MAX_CONTEXT_CHARS = 12000              # SAMA text sent to the model per action
+
+# Models (same Qwen models as the rest of the platform)
+POA_PARSE_LLM_ID = GENERATION_LLM_ID                 # fallback only, when rules can't read a POA section
+POA_REQUEST_LLM_ID = GENERATION_LLM_ID               # free-text request -> clear actions
+POA_VERIFY_LLM_ID = GENERATION_LLM_ID                # verdict per action
+POA_CHAT_LLM_ID = GENERATION_LLM_ID                  # discussion of a verdict
+POA_VERIFY_TEMPERATURE = 0.0
+POA_VERIFY_MAX_WORKERS = 4                           # actions checked in parallel
+POA_LLM_MAX_ATTEMPTS = 2
+
+# Verdicts
+POA_OUTCOMES = ("allowed", "not_allowed", "needs_review", "refer")
+POA_REFER_TO = ("legal", "compliance")
+
+# Matching POA item lines / requests to the Najiz catalogue (0-100)
+POA_FUZZY_MATCH_THRESHOLD = 85
+
+# Chat
+POA_CHAT_MAX_HISTORY_MESSAGES = 8
