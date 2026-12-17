@@ -60,6 +60,10 @@ class Store:
         import dataiku
         dataiku.Folder(self.folder_id).upload_data(path, json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
+    def delete(self, path: str) -> None:
+        import dataiku
+        dataiku.Folder(self.folder_id).delete_path(path)
+
     def list(self, prefix: str) -> list[str]:
         """Paths in the folder that start with prefix."""
         import dataiku

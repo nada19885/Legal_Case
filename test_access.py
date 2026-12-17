@@ -34,6 +34,9 @@ class _Folder:
             raise FileNotFoundError(path)
         return io.BytesIO(FILES[path])
 
+    def delete_path(self, path):
+        FILES.pop(path, None)
+
     def list_paths_in_partition(self):
         return list(FILES)
 
@@ -105,7 +108,7 @@ check("no password and no session token is stored in the folder",
       "secret-pass-1" not in stored and TOKENS["nada"] not in stored)
 check("a taken username, a short password or a bad name is refused",
       client.post("/auth/register", json={"username": "nada", "password": "another-pass"}).status_code == 400
-      and client.post("/auth/register", json={"username": "sara", "password": "short"}).status_code == 400
+      and client.post("/auth/register", json={"username": "sara", "password": "abc"}).status_code == 400
       and client.post("/auth/register", json={"username": "a b", "password": "long-enough-1"}).status_code == 400)
 check("a wrong password is refused; the right one signs in",
       client.post("/auth/login", json={"username": "nada", "password": "wrong-pass"}).status_code == 401
@@ -221,6 +224,27 @@ try:
     check("moving to the same owner is refused", False)
 except ValueError:
     check("moving to the same owner is refused", True)
+# --- starting fresh: all accounts deleted -------------------------------------------------
+check("a simple password (4 characters) is accepted",
+      client.post("/auth/register", json={"username": "simple", "password": "1234"}).status_code == 200)
+preview = accounts.reset_accounts(dry_run=True)
+check("a dry run lists the accounts and deletes nothing",
+      preview["accounts"] == ["nada", "omar", "simple"] and preview["sessions"] >= 3
+      and client.get("/me", headers=as_user("nada")).status_code == 200)
+notebook = (ROOT / "notebooks" / "reset_accounts.py").read_text().replace("DRY_RUN = True ", "DRY_RUN = False")
+exec(compile(notebook, "reset_accounts.py", "exec"), {"__name__": "notebook"})
+check("the reset deletes every account and session: everyone is signed out",
+      not [p for p in FILES if p.startswith("/accounts/")]
+      and client.get("/me", headers=as_user("nada")).status_code == 401
+      and client.post("/auth/login", json={"username": "nada", "password": "new-pass-123"}).status_code == 401)
+again = client.post("/auth/register", json={"username": "nada", "password": "abcd"})
+TOKENS["nada"] = (again.get_json() or {}).get("token", "")
+check("signing up again with the same username brings that user's cases back",
+      again.status_code == 200 and "CASE_DKU" in [r["case_id"] for r in access.user_cases("nada")]
+      and client.post("/state/persist", headers=as_user("nada"),
+                      json={"case_id": "CASE_DKU", "state": {"y": 1}}).status_code == 200)
+check("an old Dataiku login stays taken after the reset",
+      client.post("/auth/register", json={"username": "old.dataiku.login", "password": "abcd"}).status_code == 400)
 check("the case ownership files hold no password", not any(b"password" in data.lower() for path, data in FILES.items()
                                                           if not path.startswith("/accounts/")))
 

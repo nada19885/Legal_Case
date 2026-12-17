@@ -40,7 +40,7 @@ SESSION_HEADER = "X-BSF-Session"
 SESSION_COOKIE = "bsf_session"
 SESSION_DAYS = 7
 PBKDF2_ITERATIONS = 310_000
-MIN_PASSWORD = 8
+MIN_PASSWORD = 4                  # simple passwords are allowed (the pause after wrong tries still applies)
 MAX_FAILURES = 5                  # wrong passwords in a row before a pause
 LOCK_SECONDS = 60
 USERNAME = re.compile(r"^[a-z0-9][a-z0-9._@-]{2,59}$")
@@ -119,9 +119,13 @@ def register(username: str, password: str, display_name: str = "", store: Store 
     with _LOCK:
         if store.read(_account_path(username)):
             raise AccountError("That username is already taken.")
-        if store.read(_user_path(username)):
+        index = store.read(_user_path(username))
+        if index and not index.get("released"):
             # The name already owns cases (a Dataiku login from before): never handed to someone else.
             raise AccountError("That username is already taken.")
+        if index:                           # a name released by reset_accounts: its cases go with it
+            index.pop("released", None)
+            store.write(_user_path(username), index)
         store.write(_account_path(username), {
             "username": username, "display_name": display_name,
             "password": _hash_password(password), "created_at": _now().isoformat(),
@@ -207,3 +211,35 @@ def user_from_request(headers, cookies, method: str) -> tuple[str, str]:
     if not token and str(method or "").upper() in {"GET", "HEAD"}:
         token = str((cookies or {}).get(SESSION_COOKIE) or "").strip()
     return session_user(token), token
+
+
+# -----------------------------------------------------------------------------
+# Starting fresh (run by an administrator, from a notebook)
+# -----------------------------------------------------------------------------
+def reset_accounts(store: Store = None, dry_run: bool = True, release_names: bool = True) -> dict:
+    """Delete every workbench account and every session (everyone is signed
+    out). {"accounts": [usernames], "sessions": n}. Cases are not deleted.
+    release_names: the cases of a deleted account go to whoever registers
+    that username next (meant for starting fresh with the same people);
+    False: those names stay taken. Old Dataiku logins are never released."""
+    store = store or STORE
+    users = []
+    account_paths = store.list(f"{ACCOUNTS_DIR}/users/")
+    session_paths = store.list(f"{ACCOUNTS_DIR}/sessions/")
+    for path in account_paths:
+        username = str((store.read(path) or {}).get("username") or "")
+        if username:
+            users.append(username)
+    if dry_run:
+        return {"accounts": sorted(users), "sessions": len(session_paths)}
+    with _LOCK:
+        for username in users:
+            index = store.read(_user_path(username))
+            if index and release_names:
+                index["released"] = True
+                store.write(_user_path(username), index)
+        for path in account_paths + session_paths:
+            store.delete(path)
+        _SESSIONS.clear()
+        _FAILURES.clear()
+    return {"accounts": sorted(users), "sessions": len(session_paths)}

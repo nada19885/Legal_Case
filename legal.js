@@ -1416,7 +1416,7 @@ Object.assign(I18N.en, {
   auth_username_hint: "3 to 60 characters: letters, digits, dot, dash, underscore or @ (e.g. your work email).",
   auth_display_name: "Your name (shown in the app)",
   auth_password: "Password",
-  auth_password_hint: "At least 8 characters.",
+  auth_password_hint: "At least 4 characters.",
   auth_password_again: "Password again",
   auth_passwords_differ: "The two passwords are not the same.",
   auth_welcome: "Sign in with your workbench account, or create one. No Dataiku account is needed.",
@@ -1515,7 +1515,7 @@ Object.assign(I18N.ar, {
   auth_username_hint: "من 3 إلى 60 حرفاً: حروف لاتينية أو أرقام أو نقطة أو شرطة أو @ (مثل بريدك في العمل).",
   auth_display_name: "اسمك (يظهر في المنصة)",
   auth_password: "كلمة المرور",
-  auth_password_hint: "8 أحرف على الأقل.",
+  auth_password_hint: "4 أحرف على الأقل.",
   auth_password_again: "أعد كتابة كلمة المرور",
   auth_passwords_differ: "كلمتا المرور غير متطابقتين.",
   auth_welcome: "سجّل الدخول بحسابك في المنصة أو أنشئ حساباً جديداً. لا حاجة إلى حساب Dataiku.",
@@ -6217,10 +6217,10 @@ function showSignIn(mode, notice) {
         <input class="bsf-input" name="display_name" autocomplete="name" dir="auto"></label>` : ""}
       <label class="bsf-field"><span>${esc(t("auth_password"))}</span>
         <input class="bsf-input" type="password" name="password" autocomplete="${create ? "new-password" : "current-password"}" required
-               ${create ? 'minlength="8"' : ""}>
+               ${create ? 'minlength="4"' : ""}>
         ${create ? `<small class="bsf-caption">${esc(t("auth_password_hint"))}</small>` : ""}</label>
       ${create ? `<label class="bsf-field"><span>${esc(t("auth_password_again"))}</span>
-        <input class="bsf-input" type="password" name="password_again" autocomplete="new-password" required minlength="8"></label>` : ""}
+        <input class="bsf-input" type="password" name="password_again" autocomplete="new-password" required minlength="4"></label>` : ""}
       <div data-region="auth-error"></div>
       <button type="submit" class="bsf-btn bsf-btn-primary bsf-btn-block">${esc(t(create ? "auth_create_account" : "auth_sign_in"))}</button>
     </form>`);
@@ -6261,10 +6261,10 @@ function openChangePassword() {
       <label class="bsf-field"><span>${esc(t("auth_current_password"))}</span>
         <input class="bsf-input" type="password" name="current" autocomplete="current-password" required></label>
       <label class="bsf-field"><span>${esc(t("auth_new_password"))}</span>
-        <input class="bsf-input" type="password" name="new" autocomplete="new-password" minlength="8" required>
+        <input class="bsf-input" type="password" name="new" autocomplete="new-password" minlength="4" required>
         <small class="bsf-caption">${esc(t("auth_password_hint"))}</small></label>
       <label class="bsf-field"><span>${esc(t("auth_password_again"))}</span>
-        <input class="bsf-input" type="password" name="again" autocomplete="new-password" minlength="8" required></label>
+        <input class="bsf-input" type="password" name="again" autocomplete="new-password" minlength="4" required></label>
       <div data-region="password-error"></div>
       <button type="submit" class="bsf-btn bsf-btn-primary">${esc(t("auth_change_password"))}</button>
     </form>`);
