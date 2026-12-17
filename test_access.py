@@ -3,7 +3,7 @@ Checks for users and case isolation (access.py + every route of main.py).
 
 Run from the repository root:  python test_access.py
 The real Flask routes of main.py are loaded with Dataiku replaced by
-in-memory stand-ins; the signed-in user comes from a test header. Checks
+in-memory stand-ins; users sign in with the app's own accounts. Checks
 that a user only ever sees and reaches their own cases, whatever case id
 they send, on every route that takes one.
 """
@@ -66,9 +66,9 @@ package = importlib.util.module_from_spec(spec)
 sys.modules["legal_platform"] = package
 spec.loader.exec_module(package)
 
-from legal_platform import access          # noqa: E402
+from legal_platform import access, accounts          # noqa: E402
 
-access.user_from_headers = lambda headers: headers.get("X-Test-User", "")
+accounts.PBKDF2_ITERATIONS = 1000                       # fast hashing for the test
 main_spec = importlib.util.spec_from_file_location("webapp_main", ROOT / "main.py")
 main = importlib.util.module_from_spec(main_spec)
 main_spec.loader.exec_module(main)
@@ -83,14 +83,57 @@ def check(label, condition):
         failures.append(label)
 
 
+TOKENS = {}
+
+
 def as_user(user):
-    return {"X-Test-User": user} if user else {}
+    return {accounts.SESSION_HEADER: TOKENS[user]} if user else {}
 
 
-# --- signing in ------------------------------------------------------------------------
-check("without a Dataiku sign-in every route is refused", client.get("/cases").status_code == 401
+# --- accounts and signing in -------------------------------------------------------------
+check("without signing in every route is refused", client.get("/cases").status_code == 401
       and client.post("/create_case", json={"case_name": "x"}).status_code == 401)
-check("the signed-in user is known to the app", client.get("/me", headers=as_user("nada")).get_json()["user"] == "nada")
+made_account = client.post("/auth/register", json={"username": "Nada", "password": "secret-pass-1",
+                                                   "display_name": "Nada H."})
+TOKENS["nada"] = made_account.get_json()["token"]
+TOKENS["omar"] = client.post("/auth/register", json={"username": "omar", "password": "omars-pass-2"}).get_json()["token"]
+check("anyone can create an account (no Dataiku account) and is signed in",
+      made_account.status_code == 200 and client.get("/me", headers=as_user("nada")).get_json()
+      == {"user": "nada", "display_name": "Nada H."})
+stored = json.dumps({k: v.decode(errors="ignore") for k, v in FILES.items() if k.startswith("/accounts/")})
+check("no password and no session token is stored in the folder",
+      "secret-pass-1" not in stored and TOKENS["nada"] not in stored)
+check("a taken username, a short password or a bad name is refused",
+      client.post("/auth/register", json={"username": "nada", "password": "another-pass"}).status_code == 400
+      and client.post("/auth/register", json={"username": "sara", "password": "short"}).status_code == 400
+      and client.post("/auth/register", json={"username": "a b", "password": "long-enough-1"}).status_code == 400)
+check("a wrong password is refused; the right one signs in",
+      client.post("/auth/login", json={"username": "nada", "password": "wrong-pass"}).status_code == 401
+      and client.post("/auth/login", json={"username": "NADA", "password": "secret-pass-1"}).status_code == 200)
+for _ in range(accounts.MAX_FAILURES):
+    client.post("/auth/login", json={"username": "omar", "password": "wrong-pass"})
+check("after repeated wrong passwords the account pauses, even for the right password",
+      client.post("/auth/login", json={"username": "omar", "password": "omars-pass-2"}).status_code == 401)
+accounts._FAILURES.clear()
+check("a forged token is refused", client.get("/cases", headers={accounts.SESSION_HEADER: "forged"}).status_code == 401)
+client.set_cookie(accounts.SESSION_COOKIE, TOKENS["nada"])
+check("the session cookie works for reading (images, downloads) but not for changes",
+      client.get("/me").status_code == 200 and client.post("/create_case", json={"case_name": "x"}).status_code == 401)
+client.delete_cookie(accounts.SESSION_COOKIE)
+spare = client.post("/auth/login", json={"username": "nada", "password": "secret-pass-1"}).get_json()["token"]
+client.post("/auth/logout", headers={accounts.SESSION_HEADER: spare})
+accounts._SESSIONS.clear()                           # as after a backend restart: read from the folder
+check("signing out ends that session only (also after a restart)",
+      client.get("/me", headers={accounts.SESSION_HEADER: spare}).status_code == 401
+      and client.get("/me", headers=as_user("nada")).status_code == 200)
+check("the password can be changed with the current one",
+      client.post("/auth/password", headers=as_user("nada"), json={"current": "nope", "new": "new-pass-123"}).status_code == 400
+      and client.post("/auth/password", headers=as_user("nada"),
+                      json={"current": "secret-pass-1", "new": "new-pass-123"}).status_code == 200
+      and client.post("/auth/login", json={"username": "nada", "password": "new-pass-123"}).status_code == 200)
+access.register_case("CASE_DKU", "old.dataiku.login", "litigation")
+check("a name that already owns cases (a Dataiku login from before) cannot be registered",
+      client.post("/auth/register", json={"username": "old.dataiku.login", "password": "long-enough-1"}).status_code == 400)
 
 # --- creating and listing -------------------------------------------------------------
 made = client.post("/create_case", headers=as_user("nada"), json={
@@ -110,7 +153,8 @@ check("the new case's details are kept (case number, client, opposing party, typ
 # --- every case route refuses another user's case -------------------------------------
 routes = [(rule.rule, sorted(rule.methods - {"HEAD", "OPTIONS"})) for rule in webapp.app.url_map.iter_rules()
           if rule.endpoint != "static"]
-open_routes = {"/me", "/cases", "/create_case", "/bootstrap", "/job_status"}
+open_routes = {"/me", "/cases", "/create_case", "/bootstrap", "/job_status",
+               "/auth/register", "/auth/login", "/auth/logout", "/auth/password"}
 leaks = []
 for path, methods in routes:
     if path in open_routes:
@@ -154,7 +198,8 @@ try:
 except ValueError:
     check("a case cannot be re-registered to another user", True)
 check("forged ids are rejected before any file is read", not access.valid_id("../x") and access.case_record("../x") is None)
-check("no password or secret is stored", not any(b"password" in data.lower() for data in FILES.values()))
+check("the case ownership files hold no password", not any(b"password" in data.lower() for path, data in FILES.items()
+                                                          if not path.startswith("/accounts/")))
 
 print()
 if failures:

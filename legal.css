@@ -929,3 +929,21 @@ button.step-card:hover { border-color: var(--bsf-green); }
 .bsf-ct-dropped { color: var(--ink-faint); text-decoration: line-through; opacity: .7; }
 .bsf-ct-change.is-accepted .bsf-ct-btn, .bsf-ct-change.is-rejected .bsf-ct-btn { opacity: .55; }
 .bsf-ct-change.is-accepted:hover .bsf-ct-btn, .bsf-ct-change.is-rejected:hover .bsf-ct-btn { opacity: 1; }
+
+/* Sign-in / create-account screen (the workbench's own accounts). */
+.bsf-auth { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center;
+  padding: 1rem; overflow-y: auto; background: linear-gradient(135deg, var(--primary-dark), var(--primary) 60%, var(--primary-light)); }
+.bsf-auth-card { position: relative; width: 100%; max-width: 26rem; margin: auto; background: var(--surface);
+  border-radius: var(--radius); box-shadow: var(--shadow-2); padding: 1.6rem 1.6rem 1.4rem; text-align: start; }
+.bsf-auth-card .bsf-view-title { margin-top: .4rem; }
+.bsf-auth-logo { display: block; height: 64px; width: auto; margin: 0 auto .4rem; background: var(--primary); border-radius: var(--radius-sm); padding: 6px 10px; }
+.bsf-auth-lang { display: flex; width: max-content; margin-inline-start: auto; margin-bottom: .4rem; background: var(--surface-2); }
+.bsf-auth-lang .bsf-seg-btn { color: var(--ink-soft); font-size: .78rem; padding: .2rem .6rem; }
+.bsf-auth-lang .bsf-seg-btn.is-active { color: var(--on-accent); }
+.bsf-auth-switch { display: flex; margin: .4rem 0 1rem; background: var(--surface-2); }
+.bsf-auth-switch .bsf-seg-btn { flex: 1; color: var(--ink-soft); }
+.bsf-auth-switch .bsf-seg-btn.is-active { color: var(--on-accent); }
+.bsf-auth-form small.bsf-caption { margin: 0; }
+.bsf-auth-form .bsf-btn-block { margin-top: .4rem; }
+.bsf-user-info { min-width: 0; }
+.bsf-user-links { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; font-size: .8rem; margin-top: .15rem; color: var(--ink-faint); }

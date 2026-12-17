@@ -49,7 +49,7 @@ def increment_usage(session_id, field, amount=1, use_case="litigation"):
 # CORE LEGAL PLATFORM IMPORTS
 # -----------------------------------------------------------------------------
 from legal_platform.intake import create_case, add_message
-from legal_platform import access
+from legal_platform import access, accounts
 from legal_platform.storage import list_cases, latest_case, case_rows, replace_case_rows
 from legal_platform.workflow import (
     COMPLETED,
@@ -1025,17 +1025,23 @@ def _start_stage_job(case_id, stage, phase, detail, task, session_id=None, use_c
 # =============================================================================
 # SIGNED-IN USER AND CASE OWNERSHIP (every request)
 #
-# The user is the one signed in to Dataiku. A request about a case (its
-# case_id in the query, the form or the JSON body) or about a background job
-# is answered only for that case's owner; anything else gets "Case not
-# found", the same as a case that does not exist.
+# The user is the one signed in to the workbench with its own account
+# (legal_platform.accounts; no Dataiku account needed). A request about a
+# case (its case_id in the query, the form or the JSON body) or about a
+# background job is answered only for that case's owner; anything else gets
+# "Case not found", the same as a case that does not exist.
 # =============================================================================
+OPEN_PATHS = ("/auth/register", "/auth/login", "/bootstrap")
+
+
 @app.before_request
 def _authorise_request():
     if request.method == "OPTIONS":
         return None
-    user = access.user_from_headers(request.headers)
-    g.user = user
+    user, token = accounts.user_from_request(request.headers, request.cookies, request.method)
+    g.user, g.session_token = user, token
+    if request.path.endswith(OPEN_PATHS):
+        return None
     body = request.get_json(silent=True) if request.is_json else None
     case_id = access.requested_case_id(request.args, request.form, body)
     job_case = None
@@ -1056,7 +1062,48 @@ def _authorise_request():
 
 @app.route("/me")
 def me():
-    return _ok({"user": g.user})
+    return _ok({"user": g.user, "display_name": accounts.display_name(g.user)})
+
+
+def _account_reply(result):
+    return _ok({"token": result["token"], "user": result["user"], "display_name": result["display_name"],
+                "session_header": accounts.SESSION_HEADER, "session_cookie": accounts.SESSION_COOKIE,
+                "session_days": accounts.SESSION_DAYS})
+
+
+@app.route("/auth/register", methods=["POST"])
+def auth_register():
+    body = request.get_json(force=True) or {}
+    try:
+        return _account_reply(accounts.register(body.get("username", ""), body.get("password", ""),
+                                                body.get("display_name", "")))
+    except accounts.AccountError as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@app.route("/auth/login", methods=["POST"])
+def auth_login():
+    body = request.get_json(force=True) or {}
+    try:
+        return _account_reply(accounts.login(body.get("username", ""), body.get("password", "")))
+    except accounts.AccountError as error:
+        return jsonify({"error": str(error)}), 401
+
+
+@app.route("/auth/logout", methods=["POST"])
+def auth_logout():
+    accounts.logout(g.session_token)
+    return _ok({"signed_out": True})
+
+
+@app.route("/auth/password", methods=["POST"])
+def auth_password():
+    body = request.get_json(force=True) or {}
+    try:
+        accounts.change_password(g.user, body.get("current", ""), body.get("new", ""))
+    except accounts.AccountError as error:
+        return jsonify({"error": str(error)}), 400
+    return _ok({"changed": True})
 
 
 @app.route("/job_status")
@@ -3191,7 +3238,7 @@ def _authorise_poa_request():
         if status != 200:
             return jsonify({"error": message}), status
     elif not g.user:
-        return jsonify({"error": "Please sign in to Dataiku to use the workbench."}), 401
+        return jsonify({"error": "Please sign in to use the workbench."}), 401
     return None
  
  

@@ -1,10 +1,11 @@
 """
-Users and case ownership: every case belongs to the Dataiku user who
-created it, and only that user can see or change it.
+Users and case ownership: every case belongs to the user who created it,
+and only that user can see or change it.
 Location: lib/python/legal_platform/access.py
 
-Identity: the user signed in to Dataiku (the webapp reads it from the
-browser's Dataiku session; the app stores no passwords).
+Identity: the user signed in with the workbench's own account
+(legal_platform.accounts). user_from_headers (the Dataiku login) is kept
+for reference but no longer used.
 
 Ownership: one small JSON per case in the case documents folder,
     /ownership/cases/<case_id>.json   {case_id, owner, workflow_type, details, archived, created_at}
@@ -191,7 +192,7 @@ def authorise(user: str, case_id: str, job_case_id: Optional[str] = None,
     a case that does not exist, so ids cannot be probed - else 200."""
     owns = owns or owns_case
     if not user:
-        return 401, "Please sign in to Dataiku to use the workbench."
+        return 401, "Please sign in to use the workbench."
     for target in (case_id, job_case_id):
         if target is not None and target != "" and not owns(user, target):
             return 404, "Case not found."

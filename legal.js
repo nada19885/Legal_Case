@@ -1409,7 +1409,25 @@ Object.assign(I18N.en, {
   nav_dashboard: "My dashboard",
   back_to_dashboard: "Back to my dashboard",
   signed_in_with_dataiku: "Signed in",
-  sign_in_required: "Please sign in to Dataiku to use the workbench.",
+  sign_in_required: "Please sign in to use the workbench.",
+  auth_sign_in: "Sign in",
+  auth_create_account: "Create account",
+  auth_username: "Username",
+  auth_username_hint: "3 to 60 characters: letters, digits, dot, dash, underscore or @ (e.g. your work email).",
+  auth_display_name: "Your name (shown in the app)",
+  auth_password: "Password",
+  auth_password_hint: "At least 8 characters.",
+  auth_password_again: "Password again",
+  auth_passwords_differ: "The two passwords are not the same.",
+  auth_welcome: "Sign in with your workbench account, or create one. No Dataiku account is needed.",
+  auth_no_account: "No account yet?",
+  auth_have_account: "Already have an account?",
+  auth_sign_out: "Sign out",
+  auth_change_password: "Change password",
+  auth_current_password: "Current password",
+  auth_new_password: "New password",
+  auth_password_changed: "Password changed.",
+  auth_session_ended: "Your session has ended. Please sign in again.",
   dash_title: "My workspace",
   dash_welcome: "Welcome, {user}",
   dash_caption: "Your litigation cases and contract reviews. Only you can see them.",
@@ -1490,7 +1508,25 @@ Object.assign(I18N.ar, {
   nav_dashboard: "لوحتي",
   back_to_dashboard: "العودة إلى لوحتي",
   signed_in_with_dataiku: "مسجّل الدخول",
-  sign_in_required: "يرجى تسجيل الدخول إلى Dataiku لاستخدام المنصة.",
+  sign_in_required: "يرجى تسجيل الدخول لاستخدام المنصة.",
+  auth_sign_in: "تسجيل الدخول",
+  auth_create_account: "إنشاء حساب",
+  auth_username: "اسم المستخدم",
+  auth_username_hint: "من 3 إلى 60 حرفاً: حروف لاتينية أو أرقام أو نقطة أو شرطة أو @ (مثل بريدك في العمل).",
+  auth_display_name: "اسمك (يظهر في المنصة)",
+  auth_password: "كلمة المرور",
+  auth_password_hint: "8 أحرف على الأقل.",
+  auth_password_again: "أعد كتابة كلمة المرور",
+  auth_passwords_differ: "كلمتا المرور غير متطابقتين.",
+  auth_welcome: "سجّل الدخول بحسابك في المنصة أو أنشئ حساباً جديداً. لا حاجة إلى حساب Dataiku.",
+  auth_no_account: "ليس لديك حساب؟",
+  auth_have_account: "لديك حساب؟",
+  auth_sign_out: "تسجيل الخروج",
+  auth_change_password: "تغيير كلمة المرور",
+  auth_current_password: "كلمة المرور الحالية",
+  auth_new_password: "كلمة المرور الجديدة",
+  auth_password_changed: "تم تغيير كلمة المرور.",
+  auth_session_ended: "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى.",
   dash_title: "مساحة عملي",
   dash_welcome: "مرحبًا، {user}",
   dash_caption: "قضاياك ومراجعات عقودك. لا يراها أحد غيرك.",
@@ -1889,12 +1925,43 @@ function backendUrl(path) {
   return path;
 }
 
+/* ============================================================
+   The workbench's own accounts (no Dataiku account needed).
+   The session token is kept in this browser and sent in the
+   X-BSF-Session header; a cookie copy lets page images and
+   downloads (which cannot carry a header) be read.
+   ============================================================ */
+const SESSION_KEY = "bsf-session";
+const SESSION_HEADER = "X-BSF-Session";
+const SESSION_COOKIE = "bsf_session";
+
+function sessionToken() {
+  try { return window.localStorage.getItem(SESSION_KEY) || ""; } catch (error) { return S.sessionToken || ""; }
+}
+
+function storeSession(token, days) {
+  S.sessionToken = token || "";
+  try {
+    if (token) window.localStorage.setItem(SESSION_KEY, token);
+    else window.localStorage.removeItem(SESSION_KEY);
+  } catch (error) { /* private window: kept for this page only */ }
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = token
+    ? `${SESSION_COOKIE}=${encodeURIComponent(token)}; path=/; max-age=${Math.round((days || 7) * 86400)}; SameSite=Strict${secure}`
+    : `${SESSION_COOKIE}=; path=/; max-age=0; SameSite=Strict${secure}`;
+}
+
+function authHeaders(extra) {
+  const token = sessionToken();
+  return Object.assign({}, extra || {}, token ? { [SESSION_HEADER]: token } : {});
+}
+
 async function apiGet(path, params) {
   const p = params ? new URLSearchParams(params) : new URLSearchParams();
   p.append("_ts", Date.now()); // Cache-buster: forces the browser to get fresh data
   
   const response = await fetch(backendUrl(path) + "?" + p.toString(), { 
-    headers: { Accept: "application/json" } 
+    headers: authHeaders({ Accept: "application/json" }) 
   });
   return unwrap(response);
 }
@@ -1905,7 +1972,7 @@ async function apiPost(path, body) {
   /// END ///
   const response = await fetch(backendUrl(path), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     /// Added by Youssif for Monitoring Purposes ///
     //body: JSON.stringify(body || {}),
     body: JSON.stringify(payload),
@@ -1919,13 +1986,14 @@ async function apiUpload(path, formData) {
   /// Added by Youssif for Monitoring Purposes ///
   formData.append("session_id", SESSION_ID);
   /// END ///
-  const response = await fetch(backendUrl(path), { method: "POST", body: formData });
+  const response = await fetch(backendUrl(path), { method: "POST", body: formData, headers: authHeaders() });
   return unwrap(response);
 }
 
 async function apiText(path, params) {
   const query = params ? "?" + new URLSearchParams(params).toString() : "";
-  const response = await fetch(backendUrl(path) + query);
+  const response = await fetch(backendUrl(path) + query, { headers: authHeaders() });
+  if (response.status === 401 && S.user) sessionEnded();
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.text();
 }
@@ -1936,6 +2004,9 @@ async function unwrap(response) {
   let parseFailed = false;
   if (body) {
     try { payload = JSON.parse(body); } catch (error) { parseFailed = true; }
+  }
+  if (response.status === 401 && S.user && !/\/auth\/(login|register|password)/.test(response.url || "")) {
+    sessionEnded();
   }
   if (!response.ok) {
     const message = (payload && payload.error) || `HTTP ${response.status}`;
@@ -2084,11 +2155,17 @@ function showTab(tabset, name) {
    ============================================================ */
 function renderSidebar() {
   const user = S.user || "";
+  const shown = S.displayName || user;
   html(region("user-card"), user ? `
-    <div class="bsf-user-avatar" aria-hidden="true">${esc(user.slice(0, 1).toUpperCase())}</div>
-    <div>
-      <div class="bsf-user-name">${esc(user)}</div>
-      <div class="bsf-caption">${esc(t("signed_in_with_dataiku"))}</div>
+    <div class="bsf-user-avatar" aria-hidden="true">${esc(shown.slice(0, 1).toUpperCase())}</div>
+    <div class="bsf-user-info">
+      <div class="bsf-user-name" dir="auto">${esc(shown)}</div>
+      <div class="bsf-caption">${esc(shown !== user ? user : t("signed_in_with_dataiku"))}</div>
+      <div class="bsf-user-links">
+        <button type="button" class="bsf-link" data-action="change-password">${esc(t("auth_change_password"))}</button>
+        <span aria-hidden="true">·</span>
+        <button type="button" class="bsf-link" data-action="sign-out">${esc(t("auth_sign_out"))}</button>
+      </div>
     </div>` : "");
 
   const open = region("open-matter");
@@ -2132,7 +2209,7 @@ function matchesQuery(item, query) {
 
 function renderLibrary() {
   const dash = S.dash;
-  region("dash-title").textContent = S.user ? t("dash_welcome", { user: S.user }) : t("dash_title");
+  region("dash-title").textContent = S.user ? t("dash_welcome", { user: S.displayName || S.user }) : t("dash_title");
 
   const litigation = dash.litigation.filter((item) => matchesQuery(item, dash.query)
     && (!dash.status || item.progress === dash.status));
@@ -4985,6 +5062,7 @@ function wireEvents() {
       S.lang = langBtn.dataset.lang;
       applyLanguage();
       renderSidebar();
+      if (!S.user) { showSignIn(S.authMode); return; }
       if (S.view === "library") renderLibrary();
       else if (S.view === "case") renderCase();
       else if (S.view === "poa") renderPoa();
@@ -6073,14 +6151,6 @@ async function init() {
   showTab("agreement", S.agreementTab);
 
   try {
-    S.user = (await apiGet("/me")).user || "";
-  } catch (error) {
-    html(region("dash-litigation"), alertBox(t("sign_in_required"), "flag"));
-    return;
-  }
-  renderSidebar();
-
-  try {
     S.bootstrap = await apiGet("/bootstrap");
     if (S.bootstrap.logo) {
       const logo = document.getElementById("app-logo");
@@ -6092,8 +6162,164 @@ async function init() {
     console.warn("bootstrap failed", error);
   }
 
+  if (!sessionToken()) { showSignIn("login"); return; }
+  try {
+    const me = await apiGet("/me");
+    S.user = me.user || "";
+    S.displayName = me.display_name || S.user;
+  } catch (error) {
+    storeSession("");
+    showSignIn("login");
+    return;
+  }
+  await enterWorkbench();
+}
+
+/* ============================================================
+   Sign-in screen
+   ============================================================ */
+async function enterWorkbench() {
+  setAuthVisible(false);
+  renderSidebar();
+  showView("library");
   await loadCases();
 }
+
+function setAuthVisible(visible) {
+  const screen = document.getElementById("auth-screen");
+  if (!screen) return;
+  screen.hidden = !visible;
+  screen.style.display = visible ? "flex" : "none";
+}
+
+function showSignIn(mode, notice) {
+  S.authMode = mode || S.authMode || "login";
+  const create = S.authMode === "register";
+  const logo = (S.bootstrap && S.bootstrap.logo) ? `<img class="bsf-auth-logo" src="${esc(S.bootstrap.logo)}" alt="">` : "";
+  html(region("auth-card"), `
+    <div class="bsf-auth-lang bsf-segmented" role="group" aria-label="Language">
+      <button type="button" class="bsf-seg-btn${S.lang === "en" ? " is-active" : ""}" data-lang="en">English</button>
+      <button type="button" class="bsf-seg-btn${S.lang === "ar" ? " is-active" : ""}" data-lang="ar">العربية</button>
+    </div>
+    ${logo}
+    <h2 class="bsf-view-title">${esc(t("app_title"))}</h2>
+    <p class="bsf-caption">${esc(t("auth_welcome"))}</p>
+    ${notice ? alertBox(notice, "warn") : ""}
+    <div class="bsf-segmented bsf-auth-switch" role="tablist">
+      <button type="button" class="bsf-seg-btn${create ? "" : " is-active"}" data-action="auth-mode" data-mode="login">${esc(t("auth_sign_in"))}</button>
+      <button type="button" class="bsf-seg-btn${create ? " is-active" : ""}" data-action="auth-mode" data-mode="register">${esc(t("auth_create_account"))}</button>
+    </div>
+    <form data-form="auth" data-mode="${create ? "register" : "login"}" class="bsf-auth-form">
+      <label class="bsf-field"><span>${esc(t("auth_username"))}</span>
+        <input class="bsf-input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" dir="ltr" required>
+        ${create ? `<small class="bsf-caption">${esc(t("auth_username_hint"))}</small>` : ""}</label>
+      ${create ? `<label class="bsf-field"><span>${esc(t("auth_display_name"))}</span>
+        <input class="bsf-input" name="display_name" autocomplete="name" dir="auto"></label>` : ""}
+      <label class="bsf-field"><span>${esc(t("auth_password"))}</span>
+        <input class="bsf-input" type="password" name="password" autocomplete="${create ? "new-password" : "current-password"}" required
+               ${create ? 'minlength="8"' : ""}>
+        ${create ? `<small class="bsf-caption">${esc(t("auth_password_hint"))}</small>` : ""}</label>
+      ${create ? `<label class="bsf-field"><span>${esc(t("auth_password_again"))}</span>
+        <input class="bsf-input" type="password" name="password_again" autocomplete="new-password" required minlength="8"></label>` : ""}
+      <div data-region="auth-error"></div>
+      <button type="submit" class="bsf-btn bsf-btn-primary bsf-btn-block">${esc(t(create ? "auth_create_account" : "auth_sign_in"))}</button>
+    </form>`);
+  setAuthVisible(true);
+  const first = document.querySelector('[data-form="auth"] input[name="username"]');
+  if (first) first.focus();
+}
+
+/* The server refused the session (expired, signed out elsewhere). */
+function sessionEnded() {
+  if (!S.user) return;
+  S.user = "";
+  S.displayName = "";
+  storeSession("");
+  showSignIn("login", t("auth_session_ended"));
+}
+
+async function signOut() {
+  try { await apiPost("/auth/logout", {}); } catch (error) { /* the local session ends anyway */ }
+  storeSession("");
+  S.user = "";
+  S.displayName = "";
+  S.caseId = null;
+  S.snapshot = null;
+  S.poaId = null;
+  S.poa = null;
+  S.dash.litigation = [];
+  S.dash.agreement_review = [];
+  S.dash.poa = [];
+  renderSidebar();
+  showSignIn("login");
+}
+
+function openChangePassword() {
+  region("modal-title").textContent = t("auth_change_password");
+  html(region("modal-body"), `
+    <form data-form="change-password" class="bsf-auth-form">
+      <label class="bsf-field"><span>${esc(t("auth_current_password"))}</span>
+        <input class="bsf-input" type="password" name="current" autocomplete="current-password" required></label>
+      <label class="bsf-field"><span>${esc(t("auth_new_password"))}</span>
+        <input class="bsf-input" type="password" name="new" autocomplete="new-password" minlength="8" required>
+        <small class="bsf-caption">${esc(t("auth_password_hint"))}</small></label>
+      <label class="bsf-field"><span>${esc(t("auth_password_again"))}</span>
+        <input class="bsf-input" type="password" name="again" autocomplete="new-password" minlength="8" required></label>
+      <div data-region="password-error"></div>
+      <button type="submit" class="bsf-btn bsf-btn-primary">${esc(t("auth_change_password"))}</button>
+    </form>`);
+  setModalVisible(true);
+}
+
+Object.assign(ACTIONS, {
+  "auth-mode": (el) => showSignIn(el.dataset.mode),
+  "sign-out": () => signOut(),
+  "change-password": () => openChangePassword(),
+});
+
+Object.assign(FORMS, {
+  "auth": async (form) => {
+    const data = new FormData(form);
+    const create = form.dataset.mode === "register";
+    const errorBox = region("auth-error");
+    if (create && data.get("password") !== data.get("password_again")) {
+      html(errorBox, alertBox(t("auth_passwords_differ"), "flag"));
+      return;
+    }
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const result = await apiPost(create ? "/auth/register" : "/auth/login", {
+        username: String(data.get("username") || "").trim(),
+        password: String(data.get("password") || ""),
+        display_name: String(data.get("display_name") || "").trim(),
+      });
+      storeSession(result.token, result.session_days);
+      S.user = result.user;
+      S.displayName = result.display_name || result.user;
+      await enterWorkbench();
+    } catch (error) {
+      html(errorBox, alertBox(error.message || String(error), "flag"));
+    } finally {
+      button.disabled = false;
+    }
+  },
+
+  "change-password": async (form) => {
+    const data = new FormData(form);
+    if (data.get("new") !== data.get("again")) {
+      html(region("password-error"), alertBox(t("auth_passwords_differ"), "flag"));
+      return;
+    }
+    try {
+      await apiPost("/auth/password", { current: data.get("current"), new: data.get("new") });
+      closeModal();
+      toast(t("auth_password_changed"), "ok");
+    } catch (error) {
+      html(region("password-error"), alertBox(error.message || String(error), "flag"));
+    }
+  },
+});
 
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", init);
