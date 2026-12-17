@@ -62,6 +62,19 @@ def normalise_username(value: str) -> str:
     return str(value or "").strip().lower()
 
 
+def owner_stores(store: Store = None) -> list:
+    """Every folder that records who owns what: the cases (and contract
+    reviews) and, when configured, the POA verifications."""
+    if store is not None:
+        return [store]
+    from . import config
+    stores = [STORE]
+    poa_folder = getattr(config, "POA_DOCUMENT_FOLDER_ID", "")
+    if poa_folder and poa_folder != getattr(STORE, "folder_id", ""):
+        stores.append(Store(poa_folder))
+    return stores
+
+
 def _account_path(username: str) -> str:
     return f"{ACCOUNTS_DIR}/users/{_user_key(username)}.json"
 
@@ -119,13 +132,16 @@ def register(username: str, password: str, display_name: str = "", store: Store 
     with _LOCK:
         if store.read(_account_path(username)):
             raise AccountError("That username is already taken.")
-        index = store.read(_user_path(username))
-        if index and not index.get("released"):
-            # The name already owns cases (a Dataiku login from before): never handed to someone else.
+        owners = [(owner_store, owner_store.read(_user_path(username)))
+                  for owner_store in owner_stores(None if store is STORE else store)]
+        if any(index and not index.get("released") for _, index in owners):
+            # The name already owns cases or POA verifications (a Dataiku login from before):
+            # never handed to someone else.
             raise AccountError("That username is already taken.")
-        if index:                           # a name released by reset_accounts: its cases go with it
-            index.pop("released", None)
-            store.write(_user_path(username), index)
+        for owner_store, index in owners:   # a name released by reset_accounts: its cases go with it
+            if index:
+                index.pop("released", None)
+                owner_store.write(_user_path(username), index)
         store.write(_account_path(username), {
             "username": username, "display_name": display_name,
             "password": _hash_password(password), "created_at": _now().isoformat(),
@@ -234,10 +250,11 @@ def reset_accounts(store: Store = None, dry_run: bool = True, release_names: boo
         return {"accounts": sorted(users), "sessions": len(session_paths)}
     with _LOCK:
         for username in users:
-            index = store.read(_user_path(username))
-            if index and release_names:
-                index["released"] = True
-                store.write(_user_path(username), index)
+            for owner_store in owner_stores(None if store is STORE else store):
+                index = owner_store.read(_user_path(username))
+                if index and release_names:
+                    index["released"] = True
+                    owner_store.write(_user_path(username), index)
         for path in account_paths + session_paths:
             store.delete(path)
         _SESSIONS.clear()

@@ -68,18 +68,23 @@ def render_pdf_page(
     page_number: int,
     dpi: int = PDF_RENDER_DPI,
     store_image: bool = True,
+    folder_id: str = "",
+    folder_root: str = "/cases",
 ) -> RenderedPage:
     """One page rendered and stored, as render_pdf_to_images does for every
     page. Opens the PDF itself, so pages can be rendered from several
-    threads at once."""
+    threads at once. folder_id / folder_root: where the image goes (the
+    case documents folder under /cases by default; POA verifications use
+    their own folder under /verifications)."""
     import fitz
 
-    folder = dataiku.Folder(CASE_DOCUMENT_FOLDER_ID) if store_image else None
+    folder = dataiku.Folder(folder_id or CASE_DOCUMENT_FOLDER_ID) if store_image else None
     with fitz.open(stream=pdf_bytes, filetype="pdf") as document:
-        return _render_one(document, case_id, case_document_id, page_number, dpi, folder)
+        return _render_one(document, case_id, case_document_id, page_number, dpi, folder, folder_root)
 
 
-def _render_one(document, case_id: str, case_document_id: str, page_number: int, dpi: int, folder) -> RenderedPage:
+def _render_one(document, case_id: str, case_document_id: str, page_number: int, dpi: int, folder,
+                folder_root: str = "/cases") -> RenderedPage:
     page = document.load_page(page_number - 1)
     pixmap = page.get_pixmap(dpi=int(dpi), alpha=False)
     png_bytes = pixmap.tobytes("png")
@@ -87,7 +92,7 @@ def _render_one(document, case_id: str, case_document_id: str, page_number: int,
         raise RuntimeError(f"Page {page_number} was not rendered as a valid PNG.")
 
     image_base64 = base64.b64encode(png_bytes).decode("utf-8")
-    image_path = f"/cases/{case_id}/documents/{case_document_id}/pages/page_{page_number:04d}.png"
+    image_path = f"{folder_root.rstrip('/')}/{case_id}/documents/{case_document_id}/pages/page_{page_number:04d}.png"
     if folder is not None:
         folder.upload_data(image_path, png_bytes)
     return RenderedPage(

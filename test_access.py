@@ -19,26 +19,27 @@ import flask
 import pandas as pd
 
 ROOT = pathlib.Path(__file__).resolve().parent
-FILES, DATASETS = {}, {}
+FILES, DATASETS = {}, {}          # the case documents folder
+OTHER_FOLDERS = {}                 # any other folder (the POA folder): folder id -> {path: bytes}
 
 
 class _Folder:
-    def __init__(self, *_):
-        pass
+    def __init__(self, folder_id="CASE_DOCUMENTS", *_):
+        self.files = FILES if folder_id == "CASE_DOCUMENTS" else OTHER_FOLDERS.setdefault(folder_id, {})
 
     def upload_data(self, path, data):
-        FILES[path] = data if isinstance(data, bytes) else data.encode()
+        self.files[path] = data if isinstance(data, bytes) else data.encode()
 
     def get_download_stream(self, path):
-        if path not in FILES:
+        if path not in self.files:
             raise FileNotFoundError(path)
-        return io.BytesIO(FILES[path])
+        return io.BytesIO(self.files[path])
 
     def delete_path(self, path):
-        FILES.pop(path, None)
+        self.files.pop(path, None)
 
     def list_paths_in_partition(self):
-        return list(FILES)
+        return list(self.files)
 
 
 class _Dataset:
@@ -69,7 +70,22 @@ package = importlib.util.module_from_spec(spec)
 sys.modules["legal_platform"] = package
 spec.loader.exec_module(package)
 
-from legal_platform import access, accounts          # noqa: E402
+from legal_platform import access, accounts, config  # noqa: E402
+
+# The POA settings live in the project's own config.py on Dataiku; placeholders here.
+for name, value in {
+        "POA_DOCUMENT_FOLDER_ID": "POA_DOCUMENTS", "POA_DOCUMENTS_DATASET": "poa_documents",
+        "POA_DOCUMENT_PAGES_DATASET": "poa_document_pages", "POA_VERIFICATIONS_DATASET": "poa_verifications",
+        "POA_CHECKS_DATASET": "poa_checks", "POA_MESSAGES_DATASET": "poa_messages",
+        "POA_OPTION_CATALOGUE_DATASET": "poa_option_catalogue", "SAMA_CHUNKS_DATASET": "sama_chunks",
+        "POA_SAMA_KB_ID": "kb", "POA_CHAT_LLM_ID": "llm", "POA_PARSE_LLM_ID": "llm", "POA_REQUEST_LLM_ID": "llm",
+        "POA_VERIFY_LLM_ID": "llm", "POA_CHAT_MAX_HISTORY_MESSAGES": 6, "POA_FUZZY_MATCH_THRESHOLD": 80,
+        "POA_LLM_MAX_ATTEMPTS": 2, "POA_OUTCOMES": ("allowed", "not_allowed", "needs_review", "refer"),
+        "POA_REFER_TO": ("legal", "compliance"), "POA_RETRIEVAL_EXPAND_SECTION": True,
+        "POA_RETRIEVAL_MAX_CONTEXT_CHARS": 12000, "POA_RETRIEVAL_QUERIES_PER_ACTION": 3,
+        "POA_RETRIEVAL_TOP_K": 6, "POA_VERIFY_MAX_WORKERS": 4, "POA_VERIFY_TEMPERATURE": 0.0}.items():
+    if not hasattr(config, name):
+        setattr(config, name, value)
 
 accounts.PBKDF2_ITERATIONS = 1000                       # fast hashing for the test
 main_spec = importlib.util.spec_from_file_location("webapp_main", ROOT / "main.py")
@@ -201,6 +217,17 @@ try:
 except ValueError:
     check("a case cannot be re-registered to another user", True)
 check("forged ids are rejected before any file is read", not access.valid_id("../x") and access.case_record("../x") is None)
+# --- POA verifications live in their own folder (as poa_intake keeps them) ---------------------
+POA_STORE = access.Store("POA_DOCUMENTS")
+access.register_case("POAV_OLD1", "old.dataiku.login", "poa_verification", store=POA_STORE)
+access.register_case("POAV_OLD2", "old.dataiku.login", "poa_verification", store=POA_STORE)
+access.register_case("POAV_ONLY", "poa.only.login", "poa_verification", store=POA_STORE)
+check("POA ownership is kept in the POA folder, apart from the cases",
+      "POAV_OLD1" not in access.case_owners() and access.case_owners(POA_STORE) == {"old.dataiku.login": 2,
+                                                                                     "poa.only.login": 1})
+check("a name that owns only POA verifications cannot be registered either",
+      client.post("/auth/register", json={"username": "poa.only.login", "password": "abcd"}).status_code == 400)
+
 # --- moving old cases (owned by a Dataiku login) to a workbench account ------------------
 check("the owners of all cases are listed", access.case_owners().get("old.dataiku.login") == 1)
 preview = access.move_cases("old.dataiku.login", "nada", dry_run=True)
@@ -210,6 +237,10 @@ notebook = (ROOT / "notebooks" / "move_cases_to_account.py").read_text()
 notebook = notebook.replace('OLD_OWNER = ""', 'OLD_OWNER = "old.dataiku.login"').replace(
     'NEW_OWNER = ""', 'NEW_OWNER = "Nada"').replace("DRY_RUN = True ", "DRY_RUN = False")
 exec(compile(notebook, "move_cases_to_account.py", "exec"), {"__name__": "notebook"})
+check("the notebook also moves the POA verifications, in the POA folder",
+      sorted(r["case_id"] for r in access.user_cases("nada", POA_STORE)) == ["POAV_OLD1", "POAV_OLD2"]
+      and access.user_cases("old.dataiku.login", POA_STORE) == []
+      and access.case_owners(POA_STORE) == {"nada": 2, "poa.only.login": 1})
 check("the notebook moves the old cases to the new account; the case's data is untouched",
       access.case_record("CASE_DKU")["owner"] == "nada"
       and "CASE_DKU" in [r["case_id"] for r in access.user_cases("nada")]
@@ -239,6 +270,8 @@ check("the reset deletes every account and session: everyone is signed out",
       and client.post("/auth/login", json={"username": "nada", "password": "new-pass-123"}).status_code == 401)
 again = client.post("/auth/register", json={"username": "nada", "password": "abcd"})
 TOKENS["nada"] = (again.get_json() or {}).get("token", "")
+check("signing up again also brings back that user's POA verifications",
+      sorted(r["case_id"] for r in access.user_cases("nada", POA_STORE)) == ["POAV_OLD1", "POAV_OLD2"])
 check("signing up again with the same username brings that user's cases back",
       again.status_code == 200 and "CASE_DKU" in [r["case_id"] for r in access.user_cases("nada")]
       and client.post("/state/persist", headers=as_user("nada"),

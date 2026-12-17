@@ -16,12 +16,16 @@ ROOT = pathlib.Path(__file__).resolve().parent
 FOLDER = {}
 
 
+FOLDER_OF = {}
+
+
 class _Folder:
     def __init__(self, folder_id):
-        pass
+        self.folder_id = folder_id
 
     def upload_data(self, path, data):
         FOLDER[path] = data
+        FOLDER_OF[path] = self.folder_id
 
     def get_download_stream(self, path):
         import io
@@ -136,6 +140,26 @@ again = extraction.extract_pdf_page_by_page("CASE2", "CDOC2", data, document_nam
                                             vision=flaky_vision, text_llm=text_llm, max_concurrent_requests=1)
 check("a page whose reads all failed is tried again after the pass",
       again[1]["page_text"] and again[1]["processing_status"] in {"completed", "completed_review_required"})
+
+# --- POA verifications: pages kept apart from the cases ----------------------------------
+DATASET_OF = []
+_counted = extraction.append_rows
+extraction.append_rows = lambda dataset, rows: DATASET_OF.append(dataset) or _counted(dataset, rows)
+summaries_before = len([r for r in ROWS if r.get("page_summary")])
+poa_rows = extraction.extract_pdf_page_by_page(
+    "POAV1", "PDOC1", data, document_name="poa.pdf", vision=vision, text_llm=text_llm,
+    folder_id="POA_FOLDER", folder_root="/verifications", pages_dataset="poa_document_pages", summarise=False)
+poa_paths = [p for p in FOLDER if "POAV1" in p]
+check("a POA upload stores its page images and records in the POA folder, under /verifications",
+      poa_paths and all(p.startswith("/verifications/POAV1/") for p in poa_paths)
+      and all(FOLDER_OF[p] == "POA_FOLDER" for p in poa_paths)
+      and all(r["page_image_path"].startswith("/verifications/POAV1/documents/PDOC1/pages/") for r in poa_rows)
+      and any("/extraction/" in p for p in poa_paths))
+check("its page rows go to the POA pages dataset, without page summaries",
+      DATASET_OF[-1] == "poa_document_pages" and not any(r.get("page_summary") for r in poa_rows))
+check("a case upload still uses the case folder and dataset",
+      all(r["page_image_path"].startswith("/cases/CASE1/") for r in rows)
+      and FOLDER_OF[rows[0]["page_image_path"]] != "POA_FOLDER")
 
 print()
 if failures:

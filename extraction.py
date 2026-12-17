@@ -50,21 +50,25 @@ RECORD_SAVE_WORKERS = 4
 # -----------------------------------------------------------------------------
 # Page extraction records (managed folder JSON)
 # -----------------------------------------------------------------------------
-def _record_path(case_id: str, page_id: str) -> str:
-    return f"/cases/{case_id}/{EXTRACTION_DIR}/{page_id}.json"
+def _record_path(case_id: str, page_id: str, folder_root: str = "/cases") -> str:
+    return f"{folder_root.rstrip('/')}/{case_id}/{EXTRACTION_DIR}/{page_id}.json"
 
 
-def save_page_extraction(case_id: str, page_id: str, record: dict) -> None:
+def save_page_extraction(case_id: str, page_id: str, record: dict, folder_id: str = "",
+                         folder_root: str = "/cases") -> None:
     import dataiku
     payload = json.dumps(record, ensure_ascii=False, default=str).encode("utf-8")
-    dataiku.Folder(CASE_DOCUMENT_FOLDER_ID).upload_data(_record_path(case_id, page_id), payload)
+    dataiku.Folder(folder_id or CASE_DOCUMENT_FOLDER_ID).upload_data(_record_path(case_id, page_id, folder_root),
+                                                                      payload)
 
 
-def load_page_extraction(case_id: str, page_id: str) -> Optional[dict]:
+def load_page_extraction(case_id: str, page_id: str, folder_id: str = "",
+                         folder_root: str = "/cases") -> Optional[dict]:
     """The stored extraction record of one page, or None."""
     import dataiku
     try:
-        with dataiku.Folder(CASE_DOCUMENT_FOLDER_ID).get_download_stream(_record_path(case_id, page_id)) as stream:
+        with dataiku.Folder(folder_id or CASE_DOCUMENT_FOLDER_ID).get_download_stream(
+                _record_path(case_id, page_id, folder_root)) as stream:
             return json.loads(stream.read().decode("utf-8"))
     except Exception:
         return None
@@ -199,11 +203,21 @@ def extract_pdf_page_by_page(
     vision=None,
     text_llm=None,
     timings: Optional[dict] = None,
+    folder_id: str = "",
+    folder_root: str = "/cases",
+    pages_dataset: str = "",
+    summarise: bool = True,
     **_,
 ) -> list[dict]:
     """Read every page of one PDF with the page pipeline and store the page
     rows (case_document_pages) and extraction records. `case_context` holds
     the case record and known parties, passed to the reader as a hint.
+
+    POA verifications keep everything apart from the cases: folder_id and
+    folder_root say where page images and records go (default: the case
+    documents folder under /cases), pages_dataset where the page rows go
+    (default: case_document_pages), and summarise=False skips the page
+    summaries.
 
     Each page is rendered and read by the same worker, so reading starts
     with the first page, and its summary starts as soon as its text is
@@ -235,14 +249,15 @@ def extract_pdf_page_by_page(
 
     def render_and_read(number):
         began = time.time()
-        rendered_page = render_pdf_page(case_id, case_document_id, pdf_bytes, number, dpi=dpi)
+        rendered_page = render_pdf_page(case_id, case_document_id, pdf_bytes, number, dpi=dpi,
+                                        folder_id=folder_id, folder_root=folder_root)
         rendered_at = time.time()
         result = _read_page(pdf_bytes, number, total_pages, layers, base_context, vision, text_llm)
         add("render_seconds", rendered_at - began)
         add("read_seconds", time.time() - rendered_at)
         return rendered_page, result
 
-    def summarise(number):
+    def summarise_page(number):
         began = time.time()
         summary = summary_or_fallback({"page_id": rendered_by_number[number].page_id, "page_number": number,
                                        "page_text": results[number].get("final_text", "")})
@@ -266,8 +281,8 @@ def extract_pdf_page_by_page(
                   f"reason={results[number].get('route_reason', '')}")
             if progress_callback:
                 progress_callback(completed, total_pages, number, route)
-            if _has_text(results[number]):
-                summary_futures[number] = summarisers.submit(summarise, number)
+            if summarise and _has_text(results[number]):
+                summary_futures[number] = summarisers.submit(summarise_page, number)
         reads_done = time.time()
 
         # One more try for pages that produced no text (a transient model failure).
@@ -276,7 +291,8 @@ def extract_pdf_page_by_page(
             if _has_text(retry):
                 retry["errors"] = list(retry.get("errors") or []) + ["recovered on a second attempt"]
                 results[number] = retry
-                summary_futures[number] = summarisers.submit(summarise, number)
+                if summarise:
+                    summary_futures[number] = summarisers.submit(summarise_page, number)
             print(f"[page recovery] page={number} status={_status(results[number])}")
         retries_done = time.time()
         summaries = {number: future.result() for number, future in summary_futures.items()}
@@ -293,7 +309,7 @@ def extract_pdf_page_by_page(
         try:
             save_page_extraction(case_id, rendered_by_number[number].page_id,
                                  _record(case_id, case_document_id, document_name, rendered_by_number[number],
-                                         results[number]))
+                                         results[number]), folder_id=folder_id, folder_root=folder_root)
         except Exception as error:
             print(f"[page extraction record] page={number} could not be saved: {error!r}")
 
@@ -302,7 +318,7 @@ def extract_pdf_page_by_page(
     records_done = time.time()
 
     # One dataset write for the whole document (each write is a full Dataiku write).
-    append_rows(CASE_DOCUMENT_PAGES_DATASET, rows)
+    append_rows(pages_dataset or CASE_DOCUMENT_PAGES_DATASET, rows)
     finished = time.time()
 
     clock = {
