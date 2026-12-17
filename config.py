@@ -52,7 +52,7 @@ FINANCIAL_FINDINGS_DATASET = "financial_findings"
 
 # Financial Classification Sampling Limits (Stage 2)
 FINANCIAL_CLASSIFICATION_MAX_PAGES = 10
-FINANCIAL_CLASSIFICATION_MAX_PAGE_CHARS = 1200
+FINANCIAL_CLASSIFICATION_MAX_PAGE_CHARS = 4000
 FINANCIAL_CLASSIFICATION_MAX_CHARS_PER_PAGE = 2000
 FINANCIAL_CLASSIFICATION_MAX_TOTAL_CHARS = 40000
 
@@ -89,11 +89,21 @@ FINANCIAL_CLASSIFICATION_LLM_ID = GENERATION_LLM_ID
 PDF_RENDER_DPI = 200
 
 PDF_PAGE_MAX_CONCURRENT_REQUESTS = 4
+# Vision calls one page may make at the same time (its views are read in
+# parallel); total parallel calls are at most this x the page workers.
+PAGE_READ_PARALLEL_CALLS = 2
+# Vision calls in flight for the whole backend (all pages, all jobs). Keep it
+# at or below the vision connection's "Max parallelism" in Dataiku; calls
+# beyond what the server can take only queue, time out and are resent.
+VISION_MAX_IN_FLIGHT = 6
 FAST_VLM_MAX_ATTEMPTS = 1
 FALLBACK_VLM_MAX_ATTEMPTS = 1
 FAILED_PAGE_RECOVERY_ATTEMPTS = 1
 FAILED_PAGE_RECOVERY_DELAY_SECONDS = 5.0
 VLM_TEMPERATURE = 0.0
+# Reasoning of the VISION model before it answers (thinking.py). Off: every
+# vision call says /no_think. The text model keeps its reasoning.
+VISION_THINKING = False
 
 PAGE_SUMMARY_MAX_WORKERS = 4
 PAGE_SUMMARY_MAX_INPUT_CHARS = 15000
@@ -180,5 +190,44 @@ FINANCIAL_PAGE_MAX_WORKERS = 4
 FINANCIAL_REQUEST_MAX_ATTEMPTS = 3
 FINANCIAL_RETRY_DELAY_SECONDS = 2.0
 
+# =============================================================================
+# 9. POA AUTHORITY VERIFICATION (use case C)
+# =============================================================================
+# Storage: kept apart from case data.
+POA_DOCUMENT_FOLDER_ID = "POA_DOCUMENTS"            # managed folder (id 0WgDksx1)
+POA_VERIFICATIONS_DATASET = "poa_verifications"
+POA_DOCUMENTS_DATASET = "poa_documents"
+POA_DOCUMENT_PAGES_DATASET = "poa_document_pages"
+POA_CHECKS_DATASET = "poa_checks"
+POA_MESSAGES_DATASET = "poa_messages"
+POA_OPTION_CATALOGUE_DATASET = "poa_option_catalogue"
 
+# SAMA Bank Accounts Rules (May 2024): the only source a verdict may cite.
+SAMA_DOCUMENT_ID = "SAMA_BANK_ACCOUNTS_RULES_2024"
+SAMA_CHUNKS_DATASET = "sama_chunks"
+POA_SAMA_KB_ID = "tQuGBzjx"                          # sama_chunks_embedded
 
+# Retrieval per requested action
+POA_RETRIEVAL_QUERIES_PER_ACTION = 3                 # action text, Najiz wording, employee's own words
+POA_RETRIEVAL_TOP_K = 6                              # hits kept per query
+POA_RETRIEVAL_EXPAND_SECTION = True                  # add the other chunks of the same SAMA section
+POA_RETRIEVAL_MAX_CONTEXT_CHARS = 12000              # SAMA text sent to the model per action
+
+# Models (same Qwen models as the rest of the platform)
+POA_PARSE_LLM_ID = GENERATION_LLM_ID                 # fallback only, when rules can't read a POA section
+POA_REQUEST_LLM_ID = GENERATION_LLM_ID               # free-text request -> clear actions
+POA_VERIFY_LLM_ID = GENERATION_LLM_ID                # verdict per action
+POA_CHAT_LLM_ID = GENERATION_LLM_ID                  # discussion of a verdict
+POA_VERIFY_TEMPERATURE = 0.0
+POA_VERIFY_MAX_WORKERS = 4                           # actions checked in parallel
+POA_LLM_MAX_ATTEMPTS = 2
+
+# Verdicts
+POA_OUTCOMES = ("allowed", "not_allowed", "needs_review", "refer")
+POA_REFER_TO = ("legal", "compliance")
+
+# Matching POA item lines / requests to the Najiz catalogue (0-100)
+POA_FUZZY_MATCH_THRESHOLD = 85
+
+# Chat
+POA_CHAT_MAX_HISTORY_MESSAGES = 8
