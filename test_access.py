@@ -198,6 +198,29 @@ try:
 except ValueError:
     check("a case cannot be re-registered to another user", True)
 check("forged ids are rejected before any file is read", not access.valid_id("../x") and access.case_record("../x") is None)
+# --- moving old cases (owned by a Dataiku login) to a workbench account ------------------
+check("the owners of all cases are listed", access.case_owners().get("old.dataiku.login") == 1)
+preview = access.move_cases("old.dataiku.login", "nada", dry_run=True)
+check("a dry run lists the cases but moves nothing",
+      [c["case_id"] for c in preview] == ["CASE_DKU"] and access.case_record("CASE_DKU")["owner"] == "old.dataiku.login")
+notebook = (ROOT / "notebooks" / "move_cases_to_account.py").read_text()
+notebook = notebook.replace('OLD_OWNER = ""', 'OLD_OWNER = "old.dataiku.login"').replace(
+    'NEW_OWNER = ""', 'NEW_OWNER = "Nada"').replace("DRY_RUN = True ", "DRY_RUN = False")
+exec(compile(notebook, "move_cases_to_account.py", "exec"), {"__name__": "notebook"})
+check("the notebook moves the old cases to the new account; the case's data is untouched",
+      access.case_record("CASE_DKU")["owner"] == "nada"
+      and "CASE_DKU" in [r["case_id"] for r in access.user_cases("nada")]
+      and access.user_cases("old.dataiku.login") == []
+      and client.get("/state/persist", headers=as_user("nada")).status_code == 405
+      and client.post("/state/persist", headers=as_user("nada"),
+                      json={"case_id": "CASE_DKU", "state": {"x": 1}}).status_code == 200)
+check("the old login name still cannot be registered after the move",
+      client.post("/auth/register", json={"username": "old.dataiku.login", "password": "long-enough-1"}).status_code == 400)
+try:
+    access.move_cases("nada", "nada")
+    check("moving to the same owner is refused", False)
+except ValueError:
+    check("moving to the same owner is refused", True)
 check("the case ownership files hold no password", not any(b"password" in data.lower() for path, data in FILES.items()
                                                           if not path.startswith("/accounts/")))
 

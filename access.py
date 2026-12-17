@@ -60,6 +60,11 @@ class Store:
         import dataiku
         dataiku.Folder(self.folder_id).upload_data(path, json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
+    def list(self, prefix: str) -> list[str]:
+        """Paths in the folder that start with prefix."""
+        import dataiku
+        return [p for p in dataiku.Folder(self.folder_id).list_paths_in_partition() if p.startswith(prefix)]
+
 
 STORE = Store()
 
@@ -202,3 +207,52 @@ def authorise(user: str, case_id: str, job_case_id: Optional[str] = None,
         if target is not None and target != "" and not owns(user, target):
             return 404, "Case not found."
     return 200, ""
+
+
+# -----------------------------------------------------------------------------
+# Moving cases to another owner (run by an administrator, e.g. from a notebook)
+# -----------------------------------------------------------------------------
+def case_owners(store: Store = None) -> dict:
+    """owner -> number of cases, over every ownership record in the folder."""
+    store = store or STORE
+    counts: dict = {}
+    for path in store.list(f"{OWNERSHIP_DIR}/cases/"):
+        record = store.read(path) or {}
+        if record.get("owner"):
+            counts[record["owner"]] = counts.get(record["owner"], 0) + 1
+    return counts
+
+
+def move_cases(old_owner: str, new_owner: str, store: Store = None, dry_run: bool = True) -> list[dict]:
+    """Give every case owned by old_owner to new_owner: the ownership record
+    and both users' case lists. Nothing else changes (the case data is
+    reached through the case id). dry_run: only list what would move.
+    Returns [{case_id, workflow_type, details}] of the cases moved."""
+    store = store or STORE
+    old_owner, new_owner = str(old_owner or "").strip(), str(new_owner or "").strip()
+    if not old_owner or not new_owner or old_owner == new_owner:
+        raise ValueError("Give two different owner names.")
+    moved = []
+    with _LOCK:
+        for path in sorted(store.list(f"{OWNERSHIP_DIR}/cases/")):
+            record = store.read(path) or {}
+            if record.get("owner") != old_owner or not valid_id(record.get("case_id", "")):
+                continue
+            moved.append({"case_id": record["case_id"], "workflow_type": record.get("workflow_type", ""),
+                          "details": record.get("details") or {}})
+            if dry_run:
+                continue
+            record["owner"] = new_owner
+            record.setdefault("moved_from", []).append(
+                {"owner": old_owner, "at": datetime.now(timezone.utc).isoformat()})
+            store.write(path, record)
+            _OWNER_CACHE[record["case_id"]] = (record, time.time())
+        if moved and not dry_run:
+            ids = [item["case_id"] for item in moved]
+            new_index = store.read(_user_path(new_owner)) or {"user": new_owner, "cases": []}
+            new_index["cases"] += [case_id for case_id in ids if case_id not in new_index["cases"]]
+            store.write(_user_path(new_owner), new_index)
+            old_index = store.read(_user_path(old_owner)) or {"user": old_owner, "cases": []}
+            old_index["cases"] = [case_id for case_id in old_index.get("cases") or [] if case_id not in ids]
+            store.write(_user_path(old_owner), old_index)
+    return moved
